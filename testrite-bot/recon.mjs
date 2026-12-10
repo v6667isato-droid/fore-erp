@@ -1,0 +1,367 @@
+#!/usr/bin/env node
+// 第 1 步：登入＋選單偵察。
+//
+// 只讀選單文字、頁面標題、表單欄位名稱和表頭，不讀任何資料列，也不按任何按鈕
+// （唯一的點擊是展開「財務管理」選單和選單連結）。輸出會遮掉帳號、金額和網址參數，
+// 可以直接貼給 Claude。結果同時存到 output/recon-*.txt。
+//
+// 用法：npm run recon
+import fs from "node:fs";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { BOT_DIR, getTestriteConfig } from "./lib/env.mjs";
+import { PORTAL_READY_TEXT, portalUrl, withTestriteSession } from "./lib/session.mjs";
+import { redactText, stripUrl } from "./lib/redact.mjs";
+
+/** 對帳要用到的頁面（路徑在 #/portal/tlwhome/ 底下） */
+export const TARGET_PAGES = [
+  { name: "訂單狀態查詢", action: "InvPoStatusQuery.action" },
+  { name: "銀行電匯對帳單", action: "PayBankReport.action" },
+  { name: "應付帳款對帳單", action: "PayReport.action" },
+  { name: "平台交易費彙總表", action: "SupplierFeeSummaryReport.action" },
+  { name: "每週到貨率暨延誤交貨扣款明細表", action: "WeeklyRateReport.action" },
+  { name: "我的報表", action: "ReportQueue.action" },
+];
+
+// ---- 以下三個函式會被送進瀏覽器（或 iframe）裡執行，不能引用外部變數 ----
+
+/** 頁面結構：標題、欄位、按鈕文字、表頭。不讀資料列內容 */
+function extractStructure() {
+  const clean = (s) => (s || "").replace(/\s+/g, " ").trim();
+  const visible = (el) => {
+    const r = el.getBoundingClientRect();
+    const st = getComputedStyle(el);
+    return r.width > 0 && r.height > 0 && st.visibility !== "hidden" && st.display !== "none";
+  };
+  const labelOf = (el) => {
+    if (el.id) {
+      const l = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
+      if (l && clean(l.textContent)) return clean(l.textContent);
+    }
+    const wrap = el.closest("label");
+    if (wrap && clean(wrap.textContent)) return clean(wrap.textContent);
+    const cell = el.closest("td,th");
+    if (cell) {
+      let p = cell.previousElementSibling;
+      while (p && !clean(p.textContent)) p = p.previousElementSibling;
+      if (p) return clean(p.textContent);
+    }
+    // 緊鄰在欄位前面的文字（含純文字節點，例如「週次 <select>」）
+    let prev = el.previousSibling;
+    while (prev && !clean(prev.textContent)) prev = prev.previousSibling;
+    if (prev) return clean(prev.textContent).slice(-40);
+    return clean(el.getAttribute("placeholder") || el.getAttribute("title") || el.getAttribute("aria-label") || "");
+  };
+  const controls = [...document.querySelectorAll("input, select, textarea")]
+    .filter((el) => el.type !== "hidden" && !["button", "submit", "image", "reset"].includes(el.type) && visible(el))
+    .map((el) => ({
+      tag: el.tagName.toLowerCase(),
+      type: el.tagName === "INPUT" ? el.type : "",
+      id: el.id || "",
+      name: el.name || "",
+      ngModel: el.getAttribute("ng-model") || el.getAttribute("formcontrolname") || "",
+      label: labelOf(el).slice(0, 40),
+      readonly: el.readOnly === true,
+      disabled: el.disabled === true,
+      checked: el.type === "checkbox" || el.type === "radio" ? el.checked : undefined,
+      options: el.tagName === "SELECT" ? [...el.options].map((o) => clean(o.textContent)) : undefined,
+      selected: el.tagName === "SELECT" ? clean(el.options[el.selectedIndex]?.textContent) : undefined,
+    }));
+  const buttons = [
+    ...document.querySelectorAll(
+      'button, input[type="button"], input[type="submit"], input[type="image"], input[type="reset"], a.btn, [role="button"]',
+    ),
+  ]
+    .filter(visible)
+    .map((el) => {
+      const text = clean(el.textContent) || clean(el.value) || clean(el.title) || clean(el.alt);
+      if (text) return text;
+      const src = el.getAttribute("src") || el.querySelector("img")?.getAttribute("src") || "";
+      return src ? `(圖示 ${src.split("/").pop().split("?")[0]})` : "";
+    })
+    .filter(Boolean);
+  const headers = [...document.querySelectorAll("th")].filter(visible).map((th) => clean(th.textContent)).filter(Boolean);
+  const headings = [...document.querySelectorAll('h1, h2, h3, h4, legend, .title, .breadcrumb, [class*="title"]')]
+    .filter(visible)
+    .map((h) => clean(h.textContent))
+    .filter((t) => t && t.length <= 60);
+  const tables = [...document.querySelectorAll("table")].filter(visible).map((t) => t.rows.length);
+  const hiddenNames = [...document.querySelectorAll('input[type="hidden"]')].map((el) => el.name || el.id).filter(Boolean);
+  const errorTexts = [...document.querySelectorAll("body *")]
+    .filter((el) => el.children.length === 0 && /系統錯誤|錯誤|Exception|Error/.test(el.textContent || "") && visible(el))
+    .map((el) => clean(el.textContent))
+    .filter((t) => t.length <= 120)
+    .slice(0, 5);
+  return {
+    title: clean(document.title),
+    headings: [...new Set(headings)].slice(0, 10),
+    controls,
+    buttons: [...new Set(buttons)].slice(0, 40),
+    headers: [...new Set(headers)].slice(0, 80),
+    tables,
+    hiddenNames: [...new Set(hiddenNames)].slice(0, 40),
+    errorTexts,
+  };
+}
+
+/** 所有連結的文字和 href（之後由 Node 端遮蔽網址參數） */
+function extractLinks() {
+  const clean = (s) => (s || "").replace(/\s+/g, " ").trim();
+  const visible = (el) => {
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== "hidden";
+  };
+  return [...document.querySelectorAll("a")]
+    .map((a) => ({
+      text: clean(a.textContent),
+      href: a.getAttribute("href") || "",
+      click: (a.getAttribute("ng-click") || a.getAttribute("onclick") || "").slice(0, 120),
+      visible: visible(a),
+    }))
+    .filter((l) => l.text);
+}
+
+/** 找出文字剛好是 menuText 的節點，列出它所在選單區塊裡的所有項目 */
+function extractMenuSubtree(menuText) {
+  const clean = (s) => (s || "").replace(/\s+/g, " ").trim();
+  const ownText = (el) =>
+    clean([...el.childNodes].filter((n) => n.nodeType === Node.TEXT_NODE).map((n) => n.textContent).join(" "));
+  const anchors = [...document.querySelectorAll("body *")].filter((el) => ownText(el) === menuText);
+  if (!anchors.length) return null;
+  const node = anchors[0];
+  const container = node.closest("li") || node.parentElement;
+  const items = [];
+  for (const el of container.querySelectorAll("*")) {
+    const text = ownText(el);
+    if (!text || text === menuText) continue;
+    const link = el.closest("a");
+    items.push({
+      text,
+      href: link?.getAttribute("href") || "",
+      click: (link?.getAttribute("ng-click") || el.getAttribute("ng-click") || "").slice(0, 120),
+    });
+  }
+  return { containerTag: container.tagName.toLowerCase(), items };
+}
+
+// ---- Node 端 ----
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** 等頁面安靜下來：網路閒置後，各框架的欄位數連續兩次一樣才算穩定（最多 timeout 毫秒） */
+async function waitForStable(page, timeout = 25_000) {
+  await page.waitForLoadState("networkidle", { timeout }).catch(() => {});
+  const deadline = Date.now() + timeout;
+  let previous = "";
+  while (Date.now() < deadline) {
+    const parts = [];
+    for (const frame of page.frames()) {
+      const count = await frame
+        .locator("input, select, table, th, a")
+        .count()
+        .catch(() => -1);
+      parts.push(`${frame.url()}:${count}`);
+    }
+    const snapshot = parts.join("|");
+    if (snapshot === previous) return;
+    previous = snapshot;
+    await sleep(1_000);
+  }
+}
+
+function formatControl(c, user) {
+  const kind = c.tag === "input" ? `input[${c.type}]` : c.tag;
+  const ids = [c.id && `id=${c.id}`, c.name && `name=${c.name}`, c.ngModel && `model=${c.ngModel}`].filter(Boolean).join(" ");
+  const flags = [c.readonly && "唯讀", c.disabled && "停用", c.checked === true && "已勾", c.checked === false && "未勾"]
+    .filter(Boolean)
+    .join("、");
+  let line = `${kind} ${ids}`.trim();
+  if (c.label) line += ` 標籤「${redactText(c.label, { user })}」`;
+  if (flags) line += ` ${flags}`;
+  if (c.options) {
+    const opts = c.options.map((o) => redactText(o, { user }));
+    const shown = opts.length > 15 ? [...opts.slice(0, 8), "…", ...opts.slice(-4)] : opts;
+    line += ` 選項(${opts.length})：${shown.join(" / ")}`;
+    if (c.selected) line += `（目前：${redactText(c.selected, { user })}）`;
+  }
+  return line;
+}
+
+function formatLink(l, user) {
+  const target = l.href && l.href !== "#" && !l.href.startsWith("javascript") ? stripUrl(l.href) : "";
+  const click = l.click ? `（點擊：${redactText(l.click, { user })}）` : "";
+  return `${redactText(l.text, { user })}${target ? `  →  ${target}` : ""}${click}`;
+}
+
+async function describeFrames(page, out, user) {
+  for (const frame of page.frames()) {
+    const url = frame.url();
+    if (!url || url === "about:blank") continue;
+    let s;
+    try {
+      s = await frame.evaluate(extractStructure);
+    } catch (error) {
+      out.push(`  [框架] ${stripUrl(url)}：讀取失敗（${redactText(error.message.split("\n")[0], { user })}）`);
+      continue;
+    }
+    out.push(`  [${frame === page.mainFrame() ? "主框架" : "iframe"}] ${stripUrl(url)}`);
+    if (s.title) out.push(`    標題：${redactText(s.title, { user })}`);
+    if (s.headings.length) out.push(`    小標：${s.headings.map((t) => redactText(t, { user })).join(" / ")}`);
+    if (s.controls.length) {
+      out.push("    欄位：");
+      for (const c of s.controls) out.push(`      - ${formatControl(c, user)}`);
+    }
+    if (s.buttons.length) out.push(`    按鈕：${s.buttons.map((t) => redactText(t, { user })).join(" / ")}`);
+    if (s.headers.length) out.push(`    表頭：${s.headers.map((t) => redactText(t, { user })).join(" / ")}`);
+    if (s.tables.length) out.push(`    表格：${s.tables.length} 個（列數 ${s.tables.join("、")}，不讀內容）`);
+    if (s.hiddenNames.length) out.push(`    隱藏欄位名稱：${s.hiddenNames.join(", ")}`);
+    if (s.errorTexts.length) out.push(`    ⚠️ 頁面錯誤文字：${s.errorTexts.map((t) => redactText(t, { user })).join(" / ")}`);
+  }
+}
+
+async function collectLinks(page) {
+  const all = [];
+  for (const frame of page.frames()) {
+    const links = await frame.evaluate(extractLinks).catch(() => []);
+    all.push(...links);
+  }
+  return all;
+}
+
+const linkKey = (l) => `${l.text}|${l.href}|${l.click}`;
+
+export async function runRecon(config) {
+  const { user } = config;
+  const out = [];
+  const notes = [];
+  const nonGet = new Set();
+  const now = new Date().toLocaleString("zh-TW", { timeZone: "Asia/Taipei", hour12: false });
+  out.push(`特力後台偵察結果（${now} 台北時間）`);
+  out.push("※ 只含選單文字、頁面標題、欄位名稱和表頭；已遮蔽帳號、金額和網址參數，不含任何資料列");
+  out.push("");
+
+  await withTestriteSession(
+    config,
+    async ({ context, page }) => {
+      // 報表 PDF 等彈出視窗：記下來就關掉（主頁面本身不算）
+      context.on("page", async (popup) => {
+        if (popup === page) return;
+        notes.push(`開了新視窗（已關閉）：${stripUrl(popup.url())}`);
+        await popup.close().catch(() => {});
+      });
+      page.on("dialog", async (dialog) => {
+        notes.push(`對話框（已關閉）：${redactText(dialog.message(), { user })}`);
+        await dialog.dismiss().catch(() => {});
+      });
+
+      out.push("== 登入 ==");
+      out.push(`✅ 登入成功，網址：${stripUrl(page.url())}`);
+      out.push(`頁面標題：${redactText(await page.title(), { user })}`);
+      out.push("");
+
+      // 1. 「財務管理」選單：展開前後各抓一次
+      await waitForStable(page);
+      const before = await collectLinks(page);
+      let subtree = null;
+      for (const frame of page.frames()) {
+        subtree = await frame.evaluate(extractMenuSubtree, PORTAL_READY_TEXT).catch(() => null);
+        if (subtree) break;
+      }
+      await page.getByText(PORTAL_READY_TEXT, { exact: true }).first().click();
+      await waitForStable(page, 10_000);
+      let subtreeAfter = null;
+      for (const frame of page.frames()) {
+        subtreeAfter = await frame.evaluate(extractMenuSubtree, PORTAL_READY_TEXT).catch(() => null);
+        if (subtreeAfter) break;
+      }
+      const after = await collectLinks(page);
+
+      out.push(`== 「${PORTAL_READY_TEXT}」選單（展開後）==`);
+      const menu = subtreeAfter || subtree;
+      if (menu && menu.items.length) {
+        const seen = new Set();
+        for (const item of menu.items) {
+          const line = formatLink(item, user);
+          if (seen.has(line)) continue;
+          seen.add(line);
+          out.push(`- ${line}`);
+        }
+      } else {
+        out.push("（在選單區塊裡找不到子項目，請看下面「展開後新出現的連結」）");
+      }
+      out.push("");
+
+      const visibleBefore = new Set(before.filter((l) => l.visible).map(linkKey));
+      const appeared = after.filter((l) => l.visible && !visibleBefore.has(linkKey(l)));
+      out.push("== 展開「財務管理」後新出現（或變成看得到）的連結 ==");
+      if (appeared.length) {
+        for (const line of new Set(appeared.map((l) => formatLink(l, user)))) out.push(`- ${line}`);
+      } else {
+        out.push("（沒有）");
+      }
+      out.push("");
+
+      out.push("== 入口網站所有選單連結（#/portal/ 開頭）==");
+      const portalLinks = [...new Set(after.filter((l) => l.href.includes("#/portal/")).map((l) => formatLink(l, user)))];
+      for (const line of portalLinks) out.push(`- ${line}`);
+      if (!portalLinks.length) out.push("（沒有，選單可能是用點擊事件切換，請看上面的「點擊」欄）");
+      out.push("");
+
+      // 2. 逐頁偵察
+      for (const target of TARGET_PAGES) {
+        out.push(`== 頁面：${target.name}（${target.action}）==`);
+        await page.goto(portalUrl(config, target.action), { waitUntil: "commit", timeout: 60_000 });
+        await waitForStable(page);
+        const reached = page.frames().some((f) => f.url().includes(target.action));
+        if (!reached) {
+          // 網址直達沒有載入舊系統頁，改點選單連結（只點連結，不點按鈕）
+          const link = page.locator("a", { hasText: target.name }).first();
+          if (await link.count()) {
+            await link.click().catch(() => {});
+            await waitForStable(page);
+          }
+        }
+        out.push(`網址：${stripUrl(page.url())}${page.frames().some((f) => f.url().includes(target.action)) ? "" : "（⚠️ 沒看到這個頁面的框架網址）"}`);
+        await describeFrames(page, out, user);
+        out.push("");
+      }
+    },
+    {
+      setupContext: async (context) => {
+        context.on("request", (request) => {
+          if (request.method() !== "GET") nonGet.add(`${request.method()} ${stripUrl(request.url())}`);
+        });
+        context.on("download", () => notes.push("觸發了下載（不應該發生）"));
+      },
+    },
+  );
+
+  out.push("== 非 GET 的網路請求（只列方法和路徑，不含內容）==");
+  if (nonGet.size) for (const line of nonGet) out.push(`- ${line}`);
+  else out.push("（沒有）");
+  out.push("");
+  out.push("== 其他狀況 ==");
+  if (notes.length) for (const n of notes) out.push(`- ${n}`);
+  else out.push("（沒有）");
+
+  return out.join("\n");
+}
+
+async function main() {
+  const config = getTestriteConfig();
+  const report = await runRecon(config);
+  const dir = process.env.TESTRITE_OUTPUT_DIR || path.join(BOT_DIR, "output");
+  fs.mkdirSync(dir, { recursive: true });
+  const stamp = new Date().toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15);
+  const file = path.join(dir, `recon-${stamp}.txt`);
+  fs.writeFileSync(file, `${report}\n`);
+  console.log(report);
+  console.log(`\n（同一份結果已存到 ${path.relative(process.cwd(), file) || file}）`);
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch((error) => {
+    console.error(`❌ ${error.name === "LoginError" ? error.message : redactText(error.message.split("\n")[0])}`);
+    process.exit(1);
+  });
+}

@@ -1,0 +1,6 @@
+node_modules/
+# 偵察／爬蟲輸出，可能含訂單資料，不進 git
+output/
+# 登入狀態（cookie），等同登入權限
+.state/
+*.log

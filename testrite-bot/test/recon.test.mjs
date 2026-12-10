@@ -1,0 +1,101 @@
+// 整合測試：對模擬站跑真正的登入和偵察（需要 Chromium；設 SKIP_BROWSER_TESTS=1 可略過）
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { chromium } from "playwright";
+import { startMockSite } from "./mock-site.mjs";
+import { LoginError, login } from "../lib/session.mjs";
+
+const BOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const USER = "TLW000000";
+const SECRET = "JBSWY3DPEHPK3PXPJBSWY3DP";
+const skip = process.env.SKIP_BROWSER_TESTS === "1";
+
+let site;
+let tmp;
+
+before(async () => {
+  if (skip) return;
+  site = await startMockSite({ user: USER, secret: SECRET });
+  tmp = fs.mkdtempSync(path.join(os.tmpdir(), "testrite-recon-"));
+  fs.writeFileSync(path.join(tmp, ".env"), `TLW_USER=${USER}\nTLW_TOTP_SECRET=${SECRET.toLowerCase()}\n`, { mode: 0o600 });
+});
+
+after(async () => {
+  if (site) await site.close();
+});
+
+/** 非同步執行 CLI（模擬站跑在同一個行程，不能用 spawnSync 卡住事件迴圈） */
+function runCli(args, env) {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, args, { cwd: BOT_DIR, env: { ...process.env, ...env } });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (d) => (stdout += d));
+    child.stderr.on("data", (d) => (stderr += d));
+    child.on("close", (status) => resolve({ status, stdout, stderr }));
+  });
+}
+
+test("偵察：登入、列出財務管理選單和各頁欄位，不洩漏資料也不按按鈕", { skip, timeout: 240_000 }, async () => {
+  const result = await runCli(["recon.mjs"], {
+    TESTRITE_ENV_FILE: path.join(tmp, ".env"),
+    TESTRITE_BASE_URL: site.url,
+    TESTRITE_OUTPUT_DIR: path.join(tmp, "output"),
+  });
+  const out = result.stdout;
+  assert.equal(result.status, 0, `偵察失敗：\n${result.stderr}\n${out}`);
+
+  assert.match(out, /✅ 登入成功/);
+  // 財務管理底下的子選單都要列出來
+  for (const name of ["銀行電匯對帳單", "應付帳款對帳單", "訂單狀態查詢", "平台交易費彙總表", "我的報表"]) {
+    assert.match(out, new RegExp(`- ${name}  →  #/portal/tlwhome/`), `選單缺 ${name}`);
+  }
+  // 各頁的欄位、按鈕、表頭
+  assert.match(out, /input\[text\] id=poDateStart name=poDateStart 標籤「下單日期」 唯讀/);
+  assert.match(out, /select id=poStatus name=poStatus 標籤「訂單狀態」 選項\(3\)：全部 \/ 訂單未驗收 \/ 已驗收/);
+  assert.match(out, /按鈕：選擇 \/ 查詢 \/ 列印/);
+  assert.match(out, /表頭：PO \/ 店別 \/ 下單日/);
+  assert.match(out, /隱藏欄位名稱：struts\.token/);
+  assert.match(out, /== 頁面：每週到貨率暨延誤交貨扣款明細表（WeeklyRateReport\.action）==/);
+  assert.match(out, /select name=week 標籤「週次」/);
+
+  // 不能出現：帳號、金額、資料列、token 值、網址參數
+  assert.doesNotMatch(out, new RegExp(USER));
+  assert.doesNotMatch(out, /12,345|13,884|14,578/);
+  assert.doesNotMatch(out, /1105679726|嘉義店/);
+  assert.doesNotMatch(out, /SECRETTOKENVALUE/);
+  assert.doesNotMatch(out, /menuId=|client_id=|session_code=/);
+
+  // 唯一的非 GET 請求是 Keycloak 登入；沒有按到查詢或列印
+  assert.deepEqual(site.posts, ["POST /auth/realms/partner/login-actions/authenticate"]);
+  assert.match(out, /- POST http:\/\/127\.0\.0\.1:\d+\/auth\/realms\/partner\/login-actions\/authenticate\n/);
+
+  // 結果有存檔
+  const files = fs.readdirSync(path.join(tmp, "output"));
+  assert.equal(files.length, 1);
+  assert.match(files[0], /^recon-\d{8}-\d{6}\.txt$/);
+});
+
+test("登入：金鑰錯誤時丟 LoginError，訊息不含 OTP", { skip, timeout: 60_000 }, async () => {
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_EXECUTABLE || undefined });
+  try {
+    const page = await browser.newPage();
+    const wrong = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+    await assert.rejects(
+      login(page, { user: USER, secret: wrong, baseUrl: site.url }, { maxAttempts: 1, readyTimeout: 3_000 }),
+      (error) => {
+        assert.ok(error instanceof LoginError);
+        assert.match(error.message, /Invalid username or password/);
+        assert.doesNotMatch(error.message, /\d{6}/);
+        return true;
+      },
+    );
+  } finally {
+    await browser.close();
+  }
+});
