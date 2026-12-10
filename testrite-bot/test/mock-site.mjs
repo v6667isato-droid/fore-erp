@@ -88,7 +88,8 @@ ${error ? '<span id="input-error" class="kc-feedback-text">Invalid username or p
 <input id="kc-login" type="submit" value="Sign In"></form></body></html>`;
 }
 
-function portalPage(user) {
+// strictMenu：只有帶選單參數（menuId）的網址才會載入舊系統頁面，網址直達會沒反應 → 測試要改點選單
+function portalPage(user, { strictMenu = false } = {}) {
   const finance = [...Object.entries(LEGACY_PAGES), ["InvPoStatusQuery.action", { title: "訂單狀態查詢" }]]
     .map(([action, p]) => `<li><a href="#/portal/tlwhome/${action}?menuId=9">${p.title}</a></li>`)
     .join("");
@@ -99,14 +100,21 @@ function portalPage(user) {
   <li class="menu"><span id="fin">財務管理</span><ul id="finsub" style="display:none">${finance}</ul></li>
   <li><a href="#/portal/tlwhome/Invoice.action">發票管理</a></li>
 </ul>
-<iframe id="content" style="width:1200px;height:700px"></iframe>
+<iframe id="content" name="content" style="width:1200px;height:700px"></iframe>
+<form id="tlwLogin" method="post" action="/TLW/KeyClockLogin.action" target="content"><input type="hidden" name="token" value="x"></form>
 <script>
   document.getElementById('fin').onclick = () => { const s = document.getElementById('finsub'); s.style.display = s.style.display === 'none' ? 'block' : 'none'; };
+  const strict = ${strictMenu ? "true" : "false"};
   function route() {
-    const m = location.hash.match(/tlwhome\\/([^?]+)/);
-    if (m) setTimeout(() => { document.getElementById('content').src = '/TLW/' + m[1]; }, 300);
+    const m = location.hash.match(/tlwhome\\/([^?]+)(\\?.*)?$/);
+    if (!m || m[1] === 'tppLogin') return;
+    if (strict && !(m[2] || '').includes('menuId=')) return;
+    setTimeout(() => { document.getElementById('content').src = '/TLW/' + m[1] + (m[2] || ''); }, 300);
   }
-  window.addEventListener('hashchange', route); route();
+  window.addEventListener('hashchange', route);
+  // 入口網站載入後，在背景登入舊系統（真實網站也有這個 POST）
+  document.getElementById('tlwLogin').submit();
+  route();
 </script></body></html>`;
 }
 
@@ -180,11 +188,12 @@ ${pageRows.map(tr).join("\n")}
 }
 
 /** 啟動模擬站，回傳 { url, posts, close } */
-export async function startMockSite({ user, secret, orders = mockOrders() }) {
+export async function startMockSite({ user, secret, orders = mockOrders(), strictMenu = false }) {
   const posts = [];
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, "http://localhost");
-    const loggedIn = (req.headers.cookie || "").includes("SESSION=ok");
+    const loggedIn = /(^|;\s*)SESSION=ok/.test(req.headers.cookie || "");
+    const legacyLoggedIn = /(^|;\s*)TLWSESSION=ok/.test(req.headers.cookie || "");
     const html = (status, body, headers = {}) => {
       res.writeHead(status, { "Content-Type": "text/html; charset=utf-8", ...headers });
       res.end(body);
@@ -197,7 +206,7 @@ export async function startMockSite({ user, secret, orders = mockOrders() }) {
     if (req.method !== "GET") posts.push(`${req.method} ${url.pathname}`);
 
     if (url.pathname === "/tppweb/" && req.method === "GET") {
-      if (loggedIn) return html(200, portalPage(user));
+      if (loggedIn) return html(200, portalPage(user, { strictMenu }));
       return html(302, "", { Location: "/auth/realms/partner/protocol/openid-connect/auth?client_id=csis&state=s1" });
     }
     if (url.pathname === "/auth/realms/partner/protocol/openid-connect/auth") return html(200, loginPage(false));
@@ -213,6 +222,17 @@ export async function startMockSite({ user, secret, orders = mockOrders() }) {
     if (url.pathname.startsWith("/TLW/")) {
       if (!loggedIn) return html(403, "forbidden");
       const action = url.pathname.split("/").pop();
+      // 舊系統登入：故意慢 1.5 秒，太早開舊系統頁面會拿不到 session
+      if (action === "KeyClockLogin.action" && req.method === "POST") {
+        return readForm(() =>
+          setTimeout(
+            () => html(200, "<html><head><title>首頁</title></head><body>歡迎</body></html>", { "Set-Cookie": "TLWSESSION=ok; Path=/" }),
+            1_500,
+          ),
+        );
+      }
+      if (action === "SessionTimeout.action") return html(200, "<html><head><title>系統逾時</title></head><body>請重新登入</body></html>");
+      if (!legacyLoggedIn) return html(302, "", { Location: "/TLW/SessionTimeout.action" });
       if (action === "InvPoStatusQuery.action") {
         if (req.method === "GET") {
           return html(

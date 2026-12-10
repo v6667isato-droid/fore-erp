@@ -117,7 +117,16 @@ async function main() {
   const config = getTestriteConfig();
   const { result, violations, allowed } = await withTestriteSession(
     config,
-    async ({ page, guard }) => ({ result: await fetchPoStatus(page, config, { months }), violations: guard.violations, allowed: guard.allowed }),
+    async ({ page, guard }) => {
+      try {
+        return { result: await fetchPoStatus(page, config, { months }), violations: guard.violations, allowed: guard.allowed };
+      } catch (error) {
+        // 出錯時也要知道唯讀保護有沒有擋到東西（被擋的請求可能就是頁面打不開的原因）
+        const blocked = guard.violations.length ? `唯讀保護擋下：${guard.violations.join("、")}` : "唯讀保護：沒有擋下任何請求";
+        error.details = [error.details, blocked].filter(Boolean).join("\n");
+        throw error;
+      }
+    },
     { allowPosts: [PO_STATUS_POST_RULE] },
   );
 
@@ -139,7 +148,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   main().catch((error) => {
     // Playwright 的錯誤訊息後面會附網址和呼叫紀錄，只印第一行；自己整理過的診斷資訊（details）另外印
     console.error(`❌ ${error.name === "LoginError" ? error.message : redactText(error.message.split("\n")[0])}`);
-    if (error.details) console.error(error.details);
+    if (error.details) console.error(error.details.split("\n").map((line) => redactText(line)).join("\n"));
     process.exit(1);
   });
 }

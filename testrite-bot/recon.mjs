@@ -11,9 +11,9 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import { pathToFileURL } from "node:url";
 import { BOT_DIR, getTestriteConfig } from "./lib/env.mjs";
-import { PORTAL_READY_TEXT, portalUrl, withTestriteSession } from "./lib/session.mjs";
+import { PORTAL_READY_TEXT, withTestriteSession } from "./lib/session.mjs";
 import { redactText, stripUrl } from "./lib/redact.mjs";
-import { waitForStable } from "./lib/legacy.mjs";
+import { openLegacyFrame, waitForStable } from "./lib/legacy.mjs";
 
 /** 對帳要用到的頁面（路徑在 #/portal/tlwhome/ 底下） */
 export const TARGET_PAGES = [
@@ -271,18 +271,15 @@ export async function runRecon(config, { pages } = {}) {
       // 2. 逐頁偵察
       for (const target of targets) {
         out.push(`== 頁面：${target.name}（${target.action}）==`);
-        await page.goto(portalUrl(config, target.action), { waitUntil: "commit", timeout: 60_000 });
-        await waitForStable(page);
-        const reached = page.frames().some((f) => f.url().includes(target.action));
-        if (!reached) {
-          // 網址直達沒有載入舊系統頁，改點選單連結（只點連結，不點按鈕）
-          const link = page.locator("a", { hasText: target.name }).first();
-          if (await link.count()) {
-            await link.click().catch(() => {});
-            await waitForStable(page);
-          }
+        // 和正式爬蟲用同一套開頁面的方式（網址直達，不行再點選單）
+        try {
+          await openLegacyFrame(page, config, target.action);
+        } catch (error) {
+          out.push(`⚠️ ${redactText(error.message, { user })}`);
+          for (const line of String(error.details || "").split("\n").filter(Boolean)) out.push(`  ${redactText(line, { user })}`);
         }
-        out.push(`網址：${stripUrl(page.url())}${page.frames().some((f) => f.url().includes(target.action)) ? "" : "（⚠️ 沒看到這個頁面的框架網址）"}`);
+        await waitForStable(page);
+        out.push(`網址：${stripUrl(page.url())}`);
         await describeFrames(page, out, user);
         out.push("");
       }

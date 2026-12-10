@@ -74,8 +74,8 @@ test("偵察：登入、列出財務管理選單和各頁欄位，不洩漏資�
   assert.doesNotMatch(out, /SECRETTOKENVALUE/);
   assert.doesNotMatch(out, /menuId=|client_id=|session_code=/);
 
-  // 唯一的非 GET 請求是 Keycloak 登入；沒有按到查詢或列印
-  assert.deepEqual(site.posts, ["POST /auth/realms/partner/login-actions/authenticate"]);
+  // 非 GET 請求只有登入（Keycloak＋入口網站背景登入舊系統）；沒有按到查詢或列印
+  assert.deepEqual(site.posts, ["POST /auth/realms/partner/login-actions/authenticate", "POST /TLW/KeyClockLogin.action"]);
   assert.match(out, /== 唯讀保護 ==\n沒有擋下任何請求 ✅/);
   assert.match(out, /- POST http:\/\/127\.0\.0\.1:\d+\/auth\/realms\/partner\/login-actions\/authenticate\n/);
 

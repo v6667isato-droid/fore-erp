@@ -25,10 +25,13 @@ export function portalUrl({ baseUrl }, action) {
 async function isPortalReady(page, timeout) {
   try {
     await page.getByText(PORTAL_READY_TEXT, { exact: true }).first().waitFor({ state: "visible", timeout });
-    return true;
   } catch {
     return false;
   }
+  // 選單出現後，入口網站還會在背景登入舊系統（POST /TLW/KeyClockLogin.action）。
+  // 等網路安靜下來再繼續，太早開舊系統頁面會拿不到 session。最多等 20 秒（有輪詢的話不會完全安靜）。
+  await page.waitForLoadState("networkidle", { timeout: 20_000 }).catch(() => {});
+  return true;
 }
 
 /** Keycloak 登入失敗時頁面上的訊息（只取文字，經過遮蔽） */

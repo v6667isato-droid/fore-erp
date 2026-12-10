@@ -26,7 +26,8 @@ let tmp;
 
 before(async () => {
   if (skip) return;
-  site = await startMockSite({ user: USER, secret: SECRET });
+  // strictMenu：網址直達打不開舊系統頁面，程式要自己改點選單連結
+  site = await startMockSite({ user: USER, secret: SECRET, strictMenu: true });
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), "testrite-po-"));
   fs.writeFileSync(path.join(tmp, ".env"), `TLW_USER=${USER}\nTLW_TOTP_SECRET=${SECRET}\n`, { mode: 0o600 });
 });
@@ -90,7 +91,7 @@ test("訂單狀態查詢：12 個月、未取消＋已取消、翻頁、區間�
   // 只有登入和查詢的 POST
   assert.ok(site.posts.length > 2);
   for (const post of site.posts) {
-    assert.match(post, /^POST (\/auth\/realms\/partner\/login-actions\/authenticate|\/TLW\/InvPoStatusQuery\.action)$/);
+    assert.match(post, /^POST (\/auth\/realms\/partner\/login-actions\/authenticate|\/TLW\/KeyClockLogin\.action|\/TLW\/InvPoStatusQuery\.action)$/);
   }
   assert.match(out, /唯讀保護：沒有擋下任何請求 ✅/);
   assert.match(out, /放行的查詢：POST http:\/\/127\.0\.0\.1:\d+\/TLW\/InvPoStatusQuery\.action（送出欄位：.*startDate.*cancelStatus.*）/);

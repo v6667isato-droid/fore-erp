@@ -1,6 +1,7 @@
 // 操作特力舊系統頁面的共用工具。
 // 舊系統頁面放在入口網站的 iframe 裡，網址是 https://tpp.testritegroup.com/TLW/<Action>.action。
-import { portalUrl } from "./session.mjs";
+import { PORTAL_READY_TEXT, portalUrl } from "./session.mjs";
+import { redactText, stripUrl } from "./redact.mjs";
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -31,9 +32,50 @@ function isActionFrame(frame, action) {
   return frame.url().includes(`/TLW/${base}.`) || frame.url().includes(`/TLW/${base}!`);
 }
 
+/** 最多等 timeout 毫秒，直到出現這個舊系統頁面的 iframe */
+async function waitForActionFrame(page, action, timeout) {
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
+    const frame = page.frames().find((f) => isActionFrame(f, action));
+    if (frame) return frame;
+    await sleep(500);
+  }
+  return null;
+}
+
+/** 入口網站選單裡指向這個頁面的連結（選單收合時也在 DOM 裡） */
+const menuLink = (page, action) => page.locator(`a[href*="tlwhome/${action}"]`).first();
+
+/** 像使用者一樣點選單連結：看得到就直接點，看不到就先展開「財務管理」，還是看不到就送 click 事件 */
+async function clickMenuLink(page, action) {
+  const link = menuLink(page, action);
+  if (!(await link.count())) throw new Error("選單裡沒有這個頁面的連結");
+  if (!(await link.isVisible())) {
+    await page.getByText(PORTAL_READY_TEXT, { exact: true }).first().click({ timeout: 5_000 }).catch(() => {});
+    await sleep(1_000);
+  }
+  if (await link.isVisible()) await link.click({ timeout: 10_000 });
+  else await link.dispatchEvent("click");
+}
+
+/** 打不開頁面時的診斷資訊：網址、各框架網址與標題（不含網址參數和內容） */
+async function describeFramesBrief(page, action) {
+  const lines = [`目前網址：${stripUrl(page.url())}`];
+  for (const frame of page.frames()) {
+    const title = await frame.title().catch(() => "");
+    lines.push(`框架：${stripUrl(frame.url()) || "（空白）"}${title ? `（標題：${title.slice(0, 40)}）` : ""}`);
+  }
+  const link = menuLink(page, action);
+  const count = await page.locator(`a[href*="tlwhome/${action}"]`).count().catch(() => 0);
+  lines.push(`選單連結：${count ? `找到 ${count} 個，${(await link.isVisible().catch(() => false)) ? "看得到" : "看不到"}` : "找不到"}`);
+  return lines.join("\n");
+}
+
 /**
  * 在入口網站打開舊系統頁面，回傳那個 iframe 的 Frame。
- * 同一頁已經開著（例如上一次查詢的結果）時，用 iframe 原本的網址重新載入，拿到乾淨的查詢表單。
+ * - 同一頁已經開著（例如上一次查詢的結果）時，用 iframe 原本的網址重新載入，拿到乾淨的查詢表單。
+ * - 先試網址直達（#/portal/tlwhome/<action>），沒載入就改點選單連結。
+ * - 都失敗時丟出錯誤，error.details 是診斷資訊（框架網址、選單連結狀況）。
  */
 export async function openLegacyFrame(page, config, action, { timeout = 60_000 } = {}) {
   const existing = page.frames().find((f) => isActionFrame(f, action));
@@ -44,18 +86,30 @@ export async function openLegacyFrame(page, config, action, { timeout = 60_000 }
     return existing;
   }
 
-  await page.goto(portalUrl(config, action), { waitUntil: "commit", timeout });
-  const deadline = Date.now() + timeout;
-  while (Date.now() < deadline) {
-    const frame = page.frames().find((f) => isActionFrame(f, action));
+  const tried = [];
+  const attempts = [
+    ["網址直達", () => page.goto(portalUrl(config, action), { waitUntil: "commit", timeout }), 20_000],
+    ["點選單連結", () => clickMenuLink(page, action), timeout],
+  ];
+  for (const [name, go, wait] of attempts) {
+    try {
+      await go();
+    } catch (error) {
+      tried.push(`${name}：${redactText(String(error.message).split("\n")[0], { user: config.user })}`);
+      continue;
+    }
+    await waitForStable(page, 15_000);
+    const frame = await waitForActionFrame(page, action, wait);
     if (frame) {
       await frame.waitForLoadState("load", { timeout: 30_000 }).catch(() => {});
       await waitForStable(page, 15_000);
       return frame;
     }
-    await sleep(500);
+    tried.push(`${name}：等不到 iframe`);
   }
-  throw new Error(`打不開舊系統頁面 ${action}（等不到 /TLW/${action} 的 iframe）`);
+  const error = new Error(`打不開舊系統頁面 ${action}（等不到 /TLW/${action} 的 iframe）`);
+  error.details = `試過：${tried.join("；")}\n${await describeFramesBrief(page, action)}`;
+  throw error;
 }
 
 // ---- 按鈕 ----
