@@ -8,10 +8,12 @@
 // 用法：npm run recon
 import fs from "node:fs";
 import path from "node:path";
+import { parseArgs } from "node:util";
 import { pathToFileURL } from "node:url";
 import { BOT_DIR, getTestriteConfig } from "./lib/env.mjs";
 import { PORTAL_READY_TEXT, portalUrl, withTestriteSession } from "./lib/session.mjs";
 import { redactText, stripUrl } from "./lib/redact.mjs";
+import { waitForStable } from "./lib/legacy.mjs";
 
 /** 對帳要用到的頁面（路徑在 #/portal/tlwhome/ 底下） */
 export const TARGET_PAGES = [
@@ -22,6 +24,16 @@ export const TARGET_PAGES = [
   { name: "每週到貨率暨延誤交貨扣款明細表", action: "WeeklyRateReport.action" },
   { name: "我的報表", action: "ReportQueue.action" },
 ];
+
+/** 之後可能用到的頁面（用 --pages 指定才看）：預計交貨日期（異常 B）、折讓退回 */
+export const EXTRA_PAGES = [
+  { name: "訂貨單資料下載", action: "PoEdi.action" },
+  { name: "訂單逾期報表", action: "PoPastReport.action" },
+  { name: "訂單報表", action: "PoDetailReport.action" },
+  { name: "扣款多退少補明細表", action: "DeductDiffReport.action" },
+];
+
+const KNOWN_PAGES = [...TARGET_PAGES, ...EXTRA_PAGES];
 
 // ---- 以下三個函式會被送進瀏覽器（或 iframe）裡執行，不能引用外部變數 ----
 
@@ -34,6 +46,16 @@ function extractStructure() {
     return r.width > 0 && r.height > 0 && st.visibility !== "hidden" && st.display !== "none";
   };
   const labelOf = (el) => {
+    // 勾選框和單選鈕的說明文字通常緊接在後面（例如「<input type=checkbox> 訂單未驗收」）
+    if (el.type === "checkbox" || el.type === "radio") {
+      if (el.id) {
+        const l = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
+        if (l && clean(l.textContent)) return clean(l.textContent);
+      }
+      let next = el.nextSibling;
+      while (next && !clean(next.textContent) && !(next.matches && next.matches("input, select"))) next = next.nextSibling;
+      if (next && !(next.matches && next.matches("input, select"))) return clean(next.textContent).slice(0, 40);
+    }
     if (el.id) {
       const l = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
       if (l && clean(l.textContent)) return clean(l.textContent);
@@ -146,29 +168,6 @@ function extractMenuSubtree(menuText) {
 
 // ---- Node 端 ----
 
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
-/** 等頁面安靜下來：網路閒置後，各框架的欄位數連續兩次一樣才算穩定（最多 timeout 毫秒） */
-async function waitForStable(page, timeout = 25_000) {
-  await page.waitForLoadState("networkidle", { timeout }).catch(() => {});
-  const deadline = Date.now() + timeout;
-  let previous = "";
-  while (Date.now() < deadline) {
-    const parts = [];
-    for (const frame of page.frames()) {
-      const count = await frame
-        .locator("input, select, table, th, a")
-        .count()
-        .catch(() => -1);
-      parts.push(`${frame.url()}:${count}`);
-    }
-    const snapshot = parts.join("|");
-    if (snapshot === previous) return;
-    previous = snapshot;
-    await sleep(1_000);
-  }
-}
-
 function formatControl(c, user) {
   const kind = c.tag === "input" ? `input[${c.type}]` : c.tag;
   const ids = [c.id && `id=${c.id}`, c.name && `name=${c.name}`, c.ngModel && `model=${c.ngModel}`].filter(Boolean).join(" ");
@@ -230,8 +229,14 @@ async function collectLinks(page) {
 
 const linkKey = (l) => `${l.text}|${l.href}|${l.click}`;
 
-export async function runRecon(config) {
+/**
+ * 偵察。pages 有給的話只看那幾頁（跳過選單），否則看選單＋TARGET_PAGES。
+ * @param {{ pages?: {name: string, action: string}[] }} options
+ */
+export async function runRecon(config, { pages } = {}) {
   const { user } = config;
+  const targets = pages?.length ? pages : TARGET_PAGES;
+  let violations = [];
   const out = [];
   const notes = [];
   const nonGet = new Set();
@@ -242,7 +247,8 @@ export async function runRecon(config) {
 
   await withTestriteSession(
     config,
-    async ({ context, page }) => {
+    async ({ context, page, guard }) => {
+      violations = guard.violations;
       // 報表 PDF 等彈出視窗：記下來就關掉（主頁面本身不算）
       context.on("page", async (popup) => {
         if (popup === page) return;
@@ -259,56 +265,11 @@ export async function runRecon(config) {
       out.push(`頁面標題：${redactText(await page.title(), { user })}`);
       out.push("");
 
-      // 1. 「財務管理」選單：展開前後各抓一次
-      await waitForStable(page);
-      const before = await collectLinks(page);
-      let subtree = null;
-      for (const frame of page.frames()) {
-        subtree = await frame.evaluate(extractMenuSubtree, PORTAL_READY_TEXT).catch(() => null);
-        if (subtree) break;
-      }
-      await page.getByText(PORTAL_READY_TEXT, { exact: true }).first().click();
-      await waitForStable(page, 10_000);
-      let subtreeAfter = null;
-      for (const frame of page.frames()) {
-        subtreeAfter = await frame.evaluate(extractMenuSubtree, PORTAL_READY_TEXT).catch(() => null);
-        if (subtreeAfter) break;
-      }
-      const after = await collectLinks(page);
-
-      out.push(`== 「${PORTAL_READY_TEXT}」選單（展開後）==`);
-      const menu = subtreeAfter || subtree;
-      if (menu && menu.items.length) {
-        const seen = new Set();
-        for (const item of menu.items) {
-          const line = formatLink(item, user);
-          if (seen.has(line)) continue;
-          seen.add(line);
-          out.push(`- ${line}`);
-        }
-      } else {
-        out.push("（在選單區塊裡找不到子項目，請看下面「展開後新出現的連結」）");
-      }
-      out.push("");
-
-      const visibleBefore = new Set(before.filter((l) => l.visible).map(linkKey));
-      const appeared = after.filter((l) => l.visible && !visibleBefore.has(linkKey(l)));
-      out.push("== 展開「財務管理」後新出現（或變成看得到）的連結 ==");
-      if (appeared.length) {
-        for (const line of new Set(appeared.map((l) => formatLink(l, user)))) out.push(`- ${line}`);
-      } else {
-        out.push("（沒有）");
-      }
-      out.push("");
-
-      out.push("== 入口網站所有選單連結（#/portal/ 開頭）==");
-      const portalLinks = [...new Set(after.filter((l) => l.href.includes("#/portal/")).map((l) => formatLink(l, user)))];
-      for (const line of portalLinks) out.push(`- ${line}`);
-      if (!portalLinks.length) out.push("（沒有，選單可能是用點擊事件切換，請看上面的「點擊」欄）");
-      out.push("");
+      // 1. 「財務管理」選單：展開前後各抓一次（只看指定頁面時跳過）
+      if (!pages?.length) await reconMenu(page, out, user);
 
       // 2. 逐頁偵察
-      for (const target of TARGET_PAGES) {
+      for (const target of targets) {
         out.push(`== 頁面：${target.name}（${target.action}）==`);
         await page.goto(portalUrl(config, target.action), { waitUntil: "commit", timeout: 60_000 });
         await waitForStable(page);
@@ -340,6 +301,9 @@ export async function runRecon(config) {
   if (nonGet.size) for (const line of nonGet) out.push(`- ${line}`);
   else out.push("（沒有）");
   out.push("");
+  out.push("== 唯讀保護 ==");
+  out.push(violations.length ? `⚠️ 擋下 ${violations.length} 個請求：${violations.join("、")}` : "沒有擋下任何請求 ✅（追蹤碼不算）");
+  out.push("");
   out.push("== 其他狀況 ==");
   if (notes.length) for (const n of notes) out.push(`- ${n}`);
   else out.push("（沒有）");
@@ -347,9 +311,64 @@ export async function runRecon(config) {
   return out.join("\n");
 }
 
+/** 「財務管理」選單和入口網站所有選單連結 */
+async function reconMenu(page, out, user) {
+  await waitForStable(page);
+  const before = await collectLinks(page);
+  let subtree = null;
+  for (const frame of page.frames()) {
+    subtree = await frame.evaluate(extractMenuSubtree, PORTAL_READY_TEXT).catch(() => null);
+    if (subtree) break;
+  }
+  await page.getByText(PORTAL_READY_TEXT, { exact: true }).first().click();
+  await waitForStable(page, 10_000);
+  let subtreeAfter = null;
+  for (const frame of page.frames()) {
+    subtreeAfter = await frame.evaluate(extractMenuSubtree, PORTAL_READY_TEXT).catch(() => null);
+    if (subtreeAfter) break;
+  }
+  const after = await collectLinks(page);
+
+  out.push(`== 「${PORTAL_READY_TEXT}」選單（展開後）==`);
+  const menu = subtreeAfter || subtree;
+  if (menu && menu.items.length) {
+    const seen = new Set();
+    for (const item of menu.items) {
+      const line = formatLink(item, user);
+      if (seen.has(line)) continue;
+      seen.add(line);
+      out.push(`- ${line}`);
+    }
+  } else {
+    out.push("（在選單區塊裡找不到子項目，請看下面「展開後新出現的連結」）");
+  }
+  out.push("");
+
+  const visibleBefore = new Set(before.filter((l) => l.visible).map(linkKey));
+  const appeared = after.filter((l) => l.visible && !visibleBefore.has(linkKey(l)));
+  out.push("== 展開「財務管理」後新出現（或變成看得到）的連結 ==");
+  if (appeared.length) {
+    for (const line of new Set(appeared.map((l) => formatLink(l, user)))) out.push(`- ${line}`);
+  } else {
+    out.push("（沒有）");
+  }
+  out.push("");
+
+  out.push("== 入口網站所有選單連結（#/portal/ 開頭）==");
+  const portalLinks = [...new Set(after.filter((l) => l.href.includes("#/portal/")).map((l) => formatLink(l, user)))];
+  for (const line of portalLinks) out.push(`- ${line}`);
+  if (!portalLinks.length) out.push("（沒有，選單可能是用點擊事件切換，請看上面的「點擊」欄）");
+  out.push("");
+}
+
 async function main() {
+  const { values } = parseArgs({ options: { pages: { type: "string", default: "" } } });
+  const pages = values.pages
+    .split(/[,\s]+/)
+    .filter(Boolean)
+    .map((action) => KNOWN_PAGES.find((p) => p.action === action) || { name: action, action });
   const config = getTestriteConfig();
-  const report = await runRecon(config);
+  const report = await runRecon(config, { pages });
   const dir = process.env.TESTRITE_OUTPUT_DIR || path.join(BOT_DIR, "output");
   fs.mkdirSync(dir, { recursive: true });
   const stamp = new Date().toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15);

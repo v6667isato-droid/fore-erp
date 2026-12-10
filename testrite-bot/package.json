@@ -9,6 +9,7 @@
   },
   "scripts": {
     "recon": "node recon.mjs",
+    "po-status": "node po-status.mjs",
     "test": "node --test test/*.test.mjs"
   },
   "dependencies": {

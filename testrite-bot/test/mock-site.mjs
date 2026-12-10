@@ -1,43 +1,84 @@
-// 測試用的特力後台模擬站：Keycloak 登入 → Angular 風格入口網站 → iframe 裡的舊系統頁面。
-// 會記錄所有非 GET 請求，讓測試確認偵察沒有按到任何會送出的按鈕。
+// 測試用的特力後台模擬站：Keycloak 登入 → Angular 風格入口網站 → iframe 裡的舊系統頁面（/TLW/*.action）。
+// 會記錄所有非 GET 請求，讓測試確認程式沒有按到任何會送出的按鈕。
+// 訂單狀態查詢模擬了：唯讀日期欄位（WdatePicker）、取消狀態下拉、狀態勾選框、翻頁、查詢區間上限 3 個月。
 import http from "node:http";
 import { verifySync, createGuardrails } from "otplib";
+import { addDays, isoDate, taipeiToday } from "../lib/legacy.mjs";
 
 const guardrails = createGuardrails({ MIN_SECRET_BYTES: 10 });
 
+export const PAGE_SIZE = 5;
+export const MAX_RANGE_DAYS = 92;
+
 const LEGACY_PAGES = {
-  "InvPoStatusQuery.action": {
-    title: "訂單狀態查詢",
-    form: `
-      <table class="query">
-        <tr><td>下單日期</td><td><input type="text" name="poDateStart" id="poDateStart" readonly> ~ <input type="text" name="poDateEnd" id="poDateEnd" readonly></td></tr>
-        <tr><td>訂單狀態</td><td><select name="poStatus" id="poStatus"><option>全部</option><option>訂單未驗收</option><option>已驗收</option></select></td></tr>
-        <tr><td>廠商編號</td><td><input type="text" name="vendorNo"><input type="button" value="選擇"></td></tr>
-      </table>
-      <input type="hidden" name="struts.token" value="SECRETTOKENVALUE1234567890ABCDEFGHIJ">
-      <input type="button" value="查詢" onclick="fetch('/tppweb/legacy/query',{method:'POST'})">
-      <input type="button" value="列印" onclick="fetch('/tppweb/legacy/print',{method:'POST'})">`,
-    headers: ["PO", "店別", "下單日", "驗收單號", "驗收日", "訂單狀態", "驗收金額(未稅)", "發票號", "含稅金額"],
-  },
   "PayBankReport.action": {
     title: "銀行電匯對帳單",
     form: `預計匯款日期 <input type="text" name="payDateStart" readonly> 報表格式 <select name="fmt"><option>PDF</option><option>Excel</option></select>
-      <button onclick="fetch('/tppweb/legacy/print',{method:'POST'})">列印</button>`,
-    headers: [],
+      <button onclick="fetch('/TLW/ReportPrint.action',{method:'POST'})">列印</button>`,
   },
   "PayReport.action": {
     title: "應付帳款對帳單",
     form: `入帳年月 <select name="ym"><option>202612</option><option>202611</option></select><button>列印</button>`,
-    headers: [],
   },
-  "SupplierFeeSummaryReport.action": { title: "平台交易費彙總表", form: `<button>列印</button>`, headers: [] },
+  "SupplierFeeSummaryReport.action": { title: "平台交易費彙總表", form: `<button>列印</button>` },
   "WeeklyRateReport.action": {
     title: "每週到貨率暨延誤交貨扣款明細表",
     form: `週次 <select name="week"><option>第 38 週</option></select><button>列印</button>`,
-    headers: [],
   },
-  "ReportQueue.action": { title: "我的報表", form: "", headers: ["報表名稱", "狀態", "下載"] },
+  "ReportQueue.action": {
+    title: "我的報表",
+    form: `<table><tr><th>報表名稱</th><th>狀態</th><th>下載</th></tr><tr><td>應付帳款對帳單</td><td>完成</td><td>12,345</td></tr></table>`,
+  },
+  "PoEdi.action": { title: "訂貨單資料下載", form: `<button>下載</button>` },
 };
+
+/** 測試資料：下單日相對今天的天數。金額都不該出現在摘要裡 */
+export function mockOrders(today = taipeiToday()) {
+  const day = (offset) => (offset === null ? "" : isoDate(addDays(today, offset)).replaceAll("-", "/"));
+  const row = (po, store, order, status, opts = {}) => ({
+    po,
+    store,
+    orderDate: day(order),
+    receiptNo: opts.rc || "",
+    receiptDate: day(opts.rcDay ?? null),
+    status,
+    statusDate: day(opts.statusDay ?? order),
+    untaxed: opts.untaxed ?? "",
+    invoiceNo: opts.inv || "",
+    invoiceDate: day(opts.invDay ?? null),
+    taxed: opts.taxed ?? "",
+    cancelled: Boolean(opts.cancelled),
+  });
+  return [
+    row("1053334924", "台中大墩店", -20, "已驗收", { rc: "RC001", rcDay: -6, statusDay: -6, untaxed: "20,514", taxed: "21,540" }),
+    row("1105712675", "嘉義店", -8, "發票寄送中,並等待財務審核", {
+      rc: "RC002", rcDay: -5, statusDay: -3, untaxed: "28,515", taxed: "29,941", inv: "HY28514853", invDay: -3,
+    }),
+    row("1300982209", "新莊店", -200, "已入帳", {
+      rc: "RC003", rcDay: -150, statusDay: -120, untaxed: "11,000", taxed: "11,550", inv: "FW22959752", invDay: -140,
+    }),
+    row("1105707574", "嘉義店", -30, "訂單未驗收"),
+    row("1053334965", "台中大墩店", -40, "訂單未驗收"),
+    row("1105699242", "嘉義店", -50, "訂單未驗收"),
+    row("1053334890", "台中大墩店", -60, "訂單未驗收"),
+    row("1300983010", "新莊店", -70, "訂單未驗收"),
+    row("1053334909", "台中大墩店", -80, "訂單未驗收"),
+    row("1105679726", "嘉義店", -252, "訂單未驗收"),
+    // 一張訂單兩次驗收 → 兩列都要留著
+    row("1053334597", "台中大墩店", -100, "發票無誤,財務審核完成", {
+      rc: "RC004", rcDay: -90, untaxed: "10,000", taxed: "10,500", inv: "AB00000001", invDay: -88,
+    }),
+    row("1053334597", "台中大墩店", -100, "發票無誤,財務審核完成", {
+      rc: "RC005", rcDay: -85, untaxed: "5,000", taxed: "5,250", inv: "AB00000002", invDay: -84,
+    }),
+    row("1105693708", "嘉義店", -45, "訂單取消", { cancelled: true }),
+    row("1300982344", "新莊店", -130, "訂單取消", { cancelled: true }),
+    // 超過 12 個月，不該被抓到
+    row("1000000001", "嘉義店", -400, "已入帳", { rc: "RC000", rcDay: -390, inv: "ZZ00000000", invDay: -380 }),
+  ];
+}
+
+const HEADERS = ["訂單編號", "店別", "下單日期", "驗收單號", "驗收日期", "訂單狀態", "狀態日期", "驗收金額(未稅)", "發票號碼", "發票日期", "含稅金額"];
 
 function loginPage(error) {
   return `<!doctype html><html><head><title>Log in to 特力集團 - 夥伴登入</title></head><body>
@@ -48,22 +89,22 @@ ${error ? '<span id="input-error" class="kc-feedback-text">Invalid username or p
 }
 
 function portalPage(user) {
-  const links = Object.entries(LEGACY_PAGES)
+  const finance = [...Object.entries(LEGACY_PAGES), ["InvPoStatusQuery.action", { title: "訂單狀態查詢" }]]
     .map(([action, p]) => `<li><a href="#/portal/tlwhome/${action}?menuId=9">${p.title}</a></li>`)
     .join("");
   return `<!doctype html><html><head><title>特力夥伴入口網站</title></head><body>
 <header>歡迎 ${user}｜本月應收 12,345</header>
 <ul class="nav">
   <li><a href="#/portal/tlwhome/Home.action">首頁</a></li>
-  <li class="menu"><span id="fin">財務管理</span><ul id="finsub" style="display:none">${links}</ul></li>
+  <li class="menu"><span id="fin">財務管理</span><ul id="finsub" style="display:none">${finance}</ul></li>
   <li><a href="#/portal/tlwhome/Invoice.action">發票管理</a></li>
 </ul>
-<iframe id="content" style="width:1200px;height:600px"></iframe>
+<iframe id="content" style="width:1200px;height:700px"></iframe>
 <script>
   document.getElementById('fin').onclick = () => { const s = document.getElementById('finsub'); s.style.display = s.style.display === 'none' ? 'block' : 'none'; };
   function route() {
     const m = location.hash.match(/tlwhome\\/([^?]+)/);
-    if (m) setTimeout(() => { document.getElementById('content').src = '/tppweb/legacy/' + m[1]; }, 300);
+    if (m) setTimeout(() => { document.getElementById('content').src = '/TLW/' + m[1]; }, 300);
   }
   window.addEventListener('hashchange', route); route();
 </script></body></html>`;
@@ -72,16 +113,74 @@ function portalPage(user) {
 function legacyPage(action) {
   const p = LEGACY_PAGES[action];
   if (!p) return `<html><head><title>找不到</title></head><body>系統錯誤</body></html>`;
-  const head = p.headers.length ? `<tr>${p.headers.map((h) => `<th>${h}</th>`).join("")}</tr>` : "";
-  const rows = p.headers.length
-    ? `<tr><td>1105679726</td><td>嘉義店</td><td>2026/08/20</td><td></td><td></td><td>訂單未驗收</td><td>13,884</td><td></td><td>14,578</td></tr>`
-    : "";
-  return `<!doctype html><html><head><title>${p.title}</title></head><body><h3>${p.title}</h3>${p.form}
-<table class="grid">${head}${rows}</table></body></html>`;
+  return `<!doctype html><html><head><title>${p.title}</title></head><body><h3>${p.title}</h3>${p.form}</body></html>`;
+}
+
+function poStatusForm(values = {}) {
+  const v = (k) => values[k] ?? "";
+  const checked = (k, dflt) => ((values.__submitted ? values[k] : dflt) ? "checked" : "");
+  return `<form id="f" method="post" action="InvPoStatusQuery.action">
+<input type="hidden" name="actionType" id="actionType"><input type="hidden" name="pageNo" id="pageNo" value="1">
+<input type="hidden" name="struts.token" value="SECRETTOKENVALUE1234567890ABCDEFGHIJ">
+<table class="query">
+<tr><td colspan="2"><input type="radio" id="searchTypePONO" name="searchType" value="PONO" checked>依訂單查詢
+  <input type="radio" id="searchTypeRCNO" name="searchType" value="RCNO">依驗收單查詢</td></tr>
+<tr><td>2. 下單日期：</td><td>
+  <input type="text" id="startDate" name="startDate" readonly value="${v("startDate")}" onclick="WdatePicker({dateFmt:'yyyy/MM/dd'})"> ~
+  <input type="text" id="endDate" name="endDate" readonly value="${v("endDate")}" onclick="WdatePicker({dateFmt:'yyyy/MM/dd'})"></td></tr>
+<tr><td>5. 訂單取消狀態：</td><td><select id="cancelStatus" name="cancelStatus">
+  <option value="N" ${v("cancelStatus") === "Y" ? "" : "selected"}>未取消</option><option value="Y" ${v("cancelStatus") === "Y" ? "selected" : ""}>已取消</option></select></td></tr>
+<tr><td><input type="checkbox" id="statusCode_A" name="statusCode_A" value="true" ${checked("statusCode_A", true)}>訂單未驗收</td>
+  <td><input type="checkbox" id="statusCode_1" name="statusCode_1" value="true" ${checked("statusCode_1", false)}>其他狀態</td></tr>
+<tr><td>8. 報表排序方式：</td><td><select id="orderBy" name="orderBy"><option>訂單編號</option><option>店別</option></select></td></tr>
+</table>
+<input type="button" value="查詢" onclick="document.getElementById('actionType').value='query';document.getElementById('pageNo').value='1';document.getElementById('f').submit()">
+<input type="button" value="列印" onclick="fetch('/TLW/ReportPrint.action',{method:'POST'})">
+<input type="button" value="清除">
+</form>
+<script>function goPage(n){document.getElementById('actionType').value='query';document.getElementById('pageNo').value=n;document.getElementById('f').submit();}</script>`;
+}
+
+const parseYmd = (s) => {
+  const m = String(s).match(/^(\d{4})\/(\d{2})\/(\d{2})$/);
+  return m ? Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : null;
+};
+
+function poStatusPage(form, orders) {
+  const shell = (body, script = "") =>
+    `<!doctype html><html><head><title>特力集團零售整合供應鏈平台</title></head><body><h3>訂單狀態查詢</h3>${poStatusForm({ ...form, __submitted: true })}${body}${script}</body></html>`;
+  const start = parseYmd(form.startDate);
+  const end = parseYmd(form.endDate);
+  if (start === null || end === null) return shell("", "<script>alert('下單日期格式錯誤')</script>");
+  if ((end - start) / 86_400_000 > MAX_RANGE_DAYS) return shell("", "<script>alert('查詢區間不可超過3個月')</script>");
+
+  const cancelled = form.cancelStatus === "Y";
+  const rows = orders
+    .filter((o) => o.cancelled === cancelled)
+    .filter((o) => {
+      const t = parseYmd(o.orderDate);
+      return t >= start && t <= end;
+    })
+    .filter((o) => (o.status === "訂單未驗收" ? form.statusCode_A : form.statusCode_1) || o.cancelled)
+    .sort((a, b) => a.po.localeCompare(b.po) || a.receiptNo.localeCompare(b.receiptNo));
+  if (!rows.length) return shell("<p>查無資料</p>");
+
+  const pageNo = Number(form.pageNo || 1);
+  const pageRows = rows.slice((pageNo - 1) * PAGE_SIZE, pageNo * PAGE_SIZE);
+  const tr = (o) =>
+    `<tr>${[o.po, o.store, o.orderDate, o.receiptNo, o.receiptDate, o.status, o.statusDate, o.untaxed, o.invoiceNo, o.invoiceDate, o.taxed]
+      .map((c) => `<td>${c}</td>`)
+      .join("")}</tr>`;
+  const next = pageNo * PAGE_SIZE < rows.length ? `<a href="javascript:void(0)" onclick="goPage(${pageNo + 1})">下一頁</a>` : "";
+  return shell(`<table class="grid" border="1">
+<tr>${HEADERS.map((h) => `<th>${h}</th>`).join("")}</tr>
+${pageRows.map(tr).join("\n")}
+<tr><td colspan="7">合計</td><td>99,999</td><td colspan="2"></td><td>99,999</td></tr>
+</table><div>共 ${rows.length} 筆，第 ${pageNo} 頁 ${next}</div>`);
 }
 
 /** 啟動模擬站，回傳 { url, posts, close } */
-export async function startMockSite({ user, secret }) {
+export async function startMockSite({ user, secret, orders = mockOrders() }) {
   const posts = [];
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, "http://localhost");
@@ -89,6 +188,11 @@ export async function startMockSite({ user, secret }) {
     const html = (status, body, headers = {}) => {
       res.writeHead(status, { "Content-Type": "text/html; charset=utf-8", ...headers });
       res.end(body);
+    };
+    const readForm = (cb) => {
+      let body = "";
+      req.on("data", (c) => (body += c));
+      req.on("end", () => cb(Object.fromEntries(new URLSearchParams(body))));
     };
     if (req.method !== "GET") posts.push(`${req.method} ${url.pathname}`);
 
@@ -98,23 +202,28 @@ export async function startMockSite({ user, secret }) {
     }
     if (url.pathname === "/auth/realms/partner/protocol/openid-connect/auth") return html(200, loginPage(false));
     if (url.pathname === "/auth/realms/partner/login-actions/authenticate" && req.method === "POST") {
-      let body = "";
-      req.on("data", (c) => (body += c));
-      req.on("end", () => {
-        const form = new URLSearchParams(body);
-        const token = form.get("password") || "";
+      return readForm((form) => {
+        const token = form.password || "";
         const ok =
-          form.get("username") === user &&
-          /^\d{6}$/.test(token) &&
-          verifySync({ secret, token, guardrails, epochTolerance: 30 }).valid;
+          form.username === user && /^\d{6}$/.test(token) && verifySync({ secret, token, guardrails, epochTolerance: 30 }).valid;
         if (ok) return html(302, "", { Location: "/tppweb/", "Set-Cookie": "SESSION=ok; Path=/" });
         return html(200, loginPage(true));
       });
-      return;
     }
-    if (url.pathname.startsWith("/tppweb/legacy/") && req.method === "GET") {
+    if (url.pathname.startsWith("/TLW/")) {
       if (!loggedIn) return html(403, "forbidden");
-      return html(200, legacyPage(url.pathname.split("/").pop()));
+      const action = url.pathname.split("/").pop();
+      if (action === "InvPoStatusQuery.action") {
+        if (req.method === "GET") {
+          return html(
+            200,
+            `<!doctype html><html><head><title>特力集團零售整合供應鏈平台</title></head><body><h3>訂單狀態查詢</h3>${poStatusForm()}</body></html>`,
+          );
+        }
+        return readForm((form) => html(200, poStatusPage(form, orders)));
+      }
+      if (req.method === "GET") return html(200, legacyPage(action));
+      return html(200, "ok"); // 任何其他 POST（例如列印）：記錄下來，測試會檢查不該出現
     }
     html(404, "not found");
   });

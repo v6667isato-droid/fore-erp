@@ -5,6 +5,7 @@
 import { chromium } from "playwright";
 import { freshOtp, waitForNextOtpWindow } from "./totp.mjs";
 import { redactText, stripUrl } from "./redact.mjs";
+import { installReadOnlyGuard } from "./guard.mjs";
 
 /** 登入完成的判斷：入口網站的選單出現「財務管理」 */
 export const PORTAL_READY_TEXT = "財務管理";
@@ -86,11 +87,13 @@ export async function login(page, config, { maxAttempts = 2, readyTimeout = 30_0
 }
 
 /**
- * 開瀏覽器並登入，回傳 { browser, context, page }。用完要自己 browser.close()；
+ * 開瀏覽器並登入，回傳 { browser, context, page, guard }。用完要自己 browser.close()；
  * 一般情況請用 withTestriteSession，會自動關閉。
- * setupContext(context)：登入前呼叫，可用來掛網路監聽。
+ * - allowPosts：這個工作額外允許的非 GET 路徑（RegExp，比對 pathname）。其餘一律被唯讀保護擋下，
+ *   記在 guard.violations。
+ * - setupContext(context)：登入前呼叫，可用來掛網路監聽。
  */
-export async function openTestriteSession(config, { headless = true, setupContext } = {}) {
+export async function openTestriteSession(config, { headless = true, setupContext, allowPosts = [] } = {}) {
   const browser = await chromium.launch({
     headless,
     // 只有本機測試會設定：指向已安裝好的 Chromium
@@ -103,18 +106,19 @@ export async function openTestriteSession(config, { headless = true, setupContex
       acceptDownloads: true,
       viewport: { width: 1440, height: 900 },
     });
+    const guard = await installReadOnlyGuard(context, allowPosts);
     // 讓呼叫端在登入前掛上監聽（例如記錄網路請求）
     if (setupContext) await setupContext(context);
     const page = await context.newPage();
     await login(page, config);
-    return { browser, context, page };
+    return { browser, context, page, guard };
   } catch (error) {
     await browser.close();
     throw error;
   }
 }
 
-/** 登入後執行 fn({ browser, context, page })，結束（含出錯）一定關閉瀏覽器 */
+/** 登入後執行 fn({ browser, context, page, guard })，結束（含出錯）一定關閉瀏覽器 */
 export async function withTestriteSession(config, fn, options) {
   const session = await openTestriteSession(config, options);
   try {

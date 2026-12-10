@@ -56,11 +56,14 @@ test("偵察：登入、列出財務管理選單和各頁欄位，不洩漏資�
     assert.match(out, new RegExp(`- ${name}  →  #/portal/tlwhome/`), `選單缺 ${name}`);
   }
   // 各頁的欄位、按鈕、表頭
-  assert.match(out, /input\[text\] id=poDateStart name=poDateStart 標籤「下單日期」 唯讀/);
-  assert.match(out, /select id=poStatus name=poStatus 標籤「訂單狀態」 選項\(3\)：全部 \/ 訂單未驗收 \/ 已驗收/);
-  assert.match(out, /按鈕：選擇 \/ 查詢 \/ 列印/);
-  assert.match(out, /表頭：PO \/ 店別 \/ 下單日/);
-  assert.match(out, /隱藏欄位名稱：struts\.token/);
+  assert.match(out, /input\[text\] id=startDate name=startDate 標籤「2\. 下單日期：」 唯讀/);
+  assert.match(out, /select id=cancelStatus name=cancelStatus 標籤「5\. 訂單取消狀態：」 選項\(2\)：未取消 \/ 已取消/);
+  // 勾選框的標籤是緊接在後面的文字，不能錯位
+  assert.match(out, /input\[checkbox\] id=statusCode_A name=statusCode_A 標籤「訂單未驗收」 已勾/);
+  assert.match(out, /input\[checkbox\] id=statusCode_1 name=statusCode_1 標籤「其他狀態」 未勾/);
+  assert.match(out, /按鈕：查詢 \/ 列印 \/ 清除/);
+  assert.match(out, /表頭：報表名稱 \/ 狀態 \/ 下載/);
+  assert.match(out, /隱藏欄位名稱：actionType, pageNo, struts\.token/);
   assert.match(out, /== 頁面：每週到貨率暨延誤交貨扣款明細表（WeeklyRateReport\.action）==/);
   assert.match(out, /select name=week 標籤「週次」/);
 
@@ -73,12 +76,27 @@ test("偵察：登入、列出財務管理選單和各頁欄位，不洩漏資�
 
   // 唯一的非 GET 請求是 Keycloak 登入；沒有按到查詢或列印
   assert.deepEqual(site.posts, ["POST /auth/realms/partner/login-actions/authenticate"]);
+  assert.match(out, /== 唯讀保護 ==\n沒有擋下任何請求 ✅/);
   assert.match(out, /- POST http:\/\/127\.0\.0\.1:\d+\/auth\/realms\/partner\/login-actions\/authenticate\n/);
 
   // 結果有存檔
   const files = fs.readdirSync(path.join(tmp, "output"));
   assert.equal(files.length, 1);
   assert.match(files[0], /^recon-\d{8}-\d{6}\.txt$/);
+});
+
+test("偵察 --pages：跳過選單，只看指定的頁面", { skip, timeout: 120_000 }, async () => {
+  const result = await runCli(["recon.mjs", "--pages", "InvPoStatusQuery.action,PoEdi.action"], {
+    TESTRITE_ENV_FILE: path.join(tmp, ".env"),
+    TESTRITE_BASE_URL: site.url,
+    TESTRITE_OUTPUT_DIR: path.join(tmp, "output-pages"),
+  });
+  const out = result.stdout;
+  assert.equal(result.status, 0, `偵察失敗：\n${result.stderr}\n${out}`);
+  assert.doesNotMatch(out, /「財務管理」選單/);
+  assert.match(out, /== 頁面：訂單狀態查詢（InvPoStatusQuery\.action）==/);
+  assert.match(out, /== 頁面：訂貨單資料下載（PoEdi\.action）==/);
+  assert.doesNotMatch(out, /PayBankReport\.action/);
 });
 
 test("登入：金鑰錯誤時丟 LoginError，訊息不含 OTP", { skip, timeout: 60_000 }, async () => {

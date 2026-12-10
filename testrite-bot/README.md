@@ -8,6 +8,8 @@
 ## 規則
 
 - **只讀不寫：** 這個模組絕不能對特力後台做任何寫入。不按送出、申請、修改發票之類的按鈕。
+  程式有兩道保護：`clickButton` 拒絕按列印、送出、修改等按鈕；`lib/guard.mjs` 在瀏覽器層攔下所有
+  非 GET 請求，只放行登入和該工作需要的查詢，擋下的請求會印在輸出最後（結束碼 2）。
 - **金鑰只在主機上：** `TLW_TOTP_SECRET` 等同登入權限，只放在 fore-bot 的 `testrite-bot/.env`
   （權限 600，已被 .gitignore 排除）。不貼到聊天、LINE 或雲端文件。
 - **log 不印機密：** 不印 OTP、密碼、cookie、token。偵察輸出會遮掉帳號、金額和網址參數。
@@ -21,7 +23,11 @@
 | `lib/totp.mjs` | TOTP 產生（快過期會等下一組） |
 | `lib/env.mjs` | 讀 `.env`、組設定 |
 | `lib/redact.mjs` | 輸出遮蔽：帳號、金額、token、網址參數 |
+| `lib/guard.mjs` | 唯讀保護：攔下送往特力的非 GET 請求 |
+| `lib/legacy.mjs` | 舊系統頁面（iframe 裡的 `/TLW/*.action`）共用工具：開頁面、按按鈕、設日期 |
+| `lib/po-status.mjs` | 訂單狀態查詢（InvPoStatusQuery）：查詢、翻頁、解析表格 |
 | `recon.mjs` | 第 1 步：選單偵察（`npm run recon`） |
+| `po-status.mjs` | 第 2 步：訂單狀態查詢爬蟲（`npm run po-status`） |
 | `test/` | 單元測試＋模擬特力站的整合測試（`npm test`） |
 
 ## 在 fore-bot 主機上安裝（第一次）
@@ -66,4 +72,8 @@ cd ~/fore-erp && git pull && cd testrite-bot && npm ci
 | 指令 | 說明 |
 |---|---|
 | `npm run recon` | 登入後列出「財務管理」選單和對帳相關頁面的欄位，只有文字，結果也存到 `output/` |
+| `npm run recon -- --pages A.action,B.action` | 跳過選單，只看指定頁面的欄位 |
+| `npm run po-status` | 查下單日期 12 個月內、所有狀態的訂單（未取消＋已取消）。畫面只印筆數、各狀態筆數、欄位對應；含金額的完整資料存成 `output/po-status-*.json`（權限 600） |
+| `npm run po-status -- --po 1105712675,1053334924` | 另外列出這幾張 PO 的狀態和發票號（不含金額） |
+| `npm run po-status -- --months 6` | 改查 6 個月（1～24） |
 | `npm test` | 跑測試（整合測試用本機模擬站，不會連到特力） |
