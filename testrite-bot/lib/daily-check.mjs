@@ -109,6 +109,11 @@ export function planPoBackfill(orders) {
   return { updates, skipped };
 }
 
+/** 店名精簡：特力的店名都帶「HOLA」（例如「HOLA嘉義店」），訊息裡拿掉 */
+export function shortStore(store) {
+  return String(store ?? "").replace(/^\s*HOLA\s*/i, "").trim();
+}
+
 /** 把特力資料列依 PO 分組，區分未取消／已取消 */
 export function groupTestriteRows(rows) {
   const byPo = new Map();
@@ -119,7 +124,7 @@ export function groupTestriteRows(rows) {
   }
   for (const g of byPo.values()) {
     const first = g.active[0] || g.cancelled[0];
-    g.store = first.store || "";
+    g.store = shortStore(first.store);
     g.orderDate = [...g.active, ...g.cancelled].map((r) => r.order_date).filter(Boolean).sort()[0] || null;
     g.isCancelled = g.active.length === 0;
   }

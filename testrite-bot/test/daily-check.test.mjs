@@ -15,6 +15,7 @@ import {
   planAlerts,
   planPoBackfill,
   shortItemName,
+  shortStore,
 } from "../lib/daily-check.mjs";
 import { createTelegram, splitMessage } from "../lib/telegram.mjs";
 import { createErpClient, inList } from "../lib/erp.mjs";
@@ -60,6 +61,14 @@ test("從備註擷取 PO 號：各種冒號和空白、去重複、不吃 11 位
   assert.deepEqual(extractPoNumbers("再補訂單編號\n1/29前要安派送達"), []);
   assert.deepEqual(extractPoNumbers(null), []);
   assert.deepEqual(extractPoNumbers("訂單編號：1053334905 訂單編號：1053334906"), ["1053334905", "1053334906"]);
+});
+
+test("店名拿掉 HOLA", () => {
+  const rows = [row("1000000001", { store: "HOLA嘉義店", orderDate: "2026-12-02" })];
+  const { findings } = evaluate({ rows, orders: [], today: TODAY });
+  assert.match(findings[0].message, /^嘉義店 PO 1000000001，/);
+  assert.equal(shortStore("HOLA 台中大墩店"), "台中大墩店");
+  assert.equal(shortStore("新莊店"), "新莊店");
 });
 
 test("商品名稱精簡", () => {
