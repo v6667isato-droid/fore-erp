@@ -79,7 +79,7 @@ test("文字遮蔽：帳號、金額、token", () => {
 import { addDays, addMonths, assertSafeButton, daysBetween, isoDate, splitInHalf, splitRange, taipeiToday } from "../lib/legacy.mjs";
 import { HEADERS } from "./mock-site.mjs";
 import { LOGIN_POST_RULES, decide, postFieldNames } from "../lib/guard.mjs";
-import { PO_STATUS_POST_RULE, mapColumns, normalizeRow, parseAmount, parseDate, rowKey } from "../lib/po-status.mjs";
+import { PO_STATUS_POST_RULE, mapColumns, normalizeRow, parseAmount, parseDate, parseYearMonth, rowKey } from "../lib/po-status.mjs";
 import { formatSummary } from "../po-status.mjs";
 
 test("日期：台北時間的今天、加減月份取月底、切區間", () => {
@@ -150,7 +150,7 @@ test("訂單狀態：真實網站的表頭對應、日期與金額解析", () =>
   assert.equal(parseAmount("—"), null);
 
   const cells = ["7", "100383", "測試家具", "1105712675", "RC1", "HOLA嘉義店", "2026/12/02", "2026/12/02", "發票寄送中,並等待財務審核", "2026/12/04",
-    "28,515", "HY28514853", "2026/12/04", "28,515", "1,426", "29,941", "202612"];
+    "28,515", "HY28514853", "2026/12/04", "28,515", "1,426", "29,941", "11512"];
   const row = normalizeRow([...HEADERS, "備註"], [...mapping, null], [...cells, "急件"], { isCancelled: false });
   assert.equal(row.po_number, "1105712675");
   assert.equal(row.vendor_no, "100383");
@@ -159,7 +159,12 @@ test("訂單狀態：真實網站的表頭對應、日期與金額解析", () =>
   assert.equal(row.invoice_tax, 1426);
   assert.equal(row.invoice_amount_taxed, 29941);
   assert.equal(row.invoice_date, "2026-12-04");
-  assert.equal(row.batch_month, "202612");
+  assert.equal(row.batch_month, "2026-12");
+  assert.equal(parseYearMonth("11510"), "2026-10");
+  assert.equal(parseYearMonth("202610"), "2026-10");
+  assert.equal(parseYearMonth("115/08"), "2026-08");
+  assert.equal(parseYearMonth("11513"), "11513");
+  assert.equal(parseYearMonth(" "), null);
   assert.equal(row.is_cancelled, false);
   assert.ok(!("row_no" in row));
   assert.deepEqual(row.extra, { 備註: "急件" });

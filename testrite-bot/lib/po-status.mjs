@@ -68,6 +68,20 @@ export function parseDate(text) {
   return `${year}-${match[2].padStart(2, "0")}-${match[3].padStart(2, "0")}`;
 }
 
+/** 批號年月：11510（民國）、202610、2026/10 → 2026-10；認不得就原樣保留，空白回 null */
+export function parseYearMonth(text) {
+  const raw = String(text ?? "").trim();
+  const value = raw.replace(/[/.-]/g, "");
+  let match = value.match(/^(\d{4})(\d{2})$/);
+  let year = match ? Number(match[1]) : null;
+  if (!match) {
+    match = value.match(/^(\d{3})(\d{2})$/);
+    if (match) year = Number(match[1]) + 1911;
+  }
+  if (!match || Number(match[2]) < 1 || Number(match[2]) > 12) return raw || null;
+  return `${year}-${match[2]}`;
+}
+
 /** 13,884 → 13884；-661 → -661；空白回 null */
 export function parseAmount(text) {
   const value = String(text ?? "").replace(/[,\s$＄元]/g, "").replace(/^−/, "-");
@@ -106,6 +120,7 @@ export function normalizeRow(headers, mapping, cells, { isCancelled }) {
     }
     if (IGNORED_FIELDS.has(field)) return;
     if (DATE_FIELDS.has(field)) row[field] = parseDate(text);
+    else if (field === "batch_month") row[field] = parseYearMonth(text);
     else if (AMOUNT_FIELDS.has(field)) row[field] = parseAmount(text);
     else row[field] = text || null;
   });
@@ -328,6 +343,7 @@ async function querySingle(page, config, { from, to, isCancelled, poNumber = "",
       rawRows: pages.flatMap((p) => p.rows || []),
       pageCount: pages.length,
       totalText: pages[0].total,
+      firstPageRows: pages[0].rows?.length || 0,
       pager: first?.pager || null,
       dateMethod,
     };
@@ -347,8 +363,14 @@ export const SPLIT_THRESHOLD = 10;
  */
 async function queryRange(page, config, params, state) {
   const part = await querySingle(page, config, params);
+  state.queries += 1;
   const count = part.rawRows.length;
-  if (part.pageCount > 1 || count < state.threshold) return [part];
+  if (part.pageCount > 1) {
+    // 有翻頁 → 第一頁一定是滿的，一頁的筆數就知道了；之後不滿一頁的結果不用再拆
+    state.threshold = part.firstPageRows;
+    return [part];
+  }
+  if (count < state.threshold) return [part];
   const halves = splitInHalf(params.from, params.to);
   if (!halves) {
     state.notes.push(`⚠️ ${isoDate(params.from)} 單日就有 ${count} 筆而且找不到下一頁，可能有漏`);
@@ -432,10 +454,11 @@ export async function fetchPoStatus(page, config, { months = 12, today = taipeiT
   let headers = [];
   let dateMethod = "";
 
-  const state = { months: null, threshold: SPLIT_THRESHOLD, splits: 0, pageSize: null, notes: [] };
+  const state = { months: null, threshold: SPLIT_THRESHOLD, splits: 0, pageSize: null, queries: 0, notes: [] };
   const notes = state.notes;
   for (const isCancelled of [false, true]) {
     const label = isCancelled ? "已取消" : "未取消";
+    const queriesBefore = state.queries;
     const parts = await queryAllChunks(page, config, { from, to, isCancelled, resultTimeout }, state);
     let raw = 0;
     let pageCount = 0;
@@ -465,7 +488,7 @@ export async function fetchPoStatus(page, config, { months = 12, today = taipeiT
     // 頁面上的「共 N 筆」和實際抓到的列數對一下，確認翻頁沒有漏
     if (shownAll && shown !== raw) notes.push(`⚠️ ${label}：頁面顯示共 ${shown} 筆，實際抓到 ${raw} 列（可能有分頁沒翻到）`);
     else if (shownAll) notes.push(`${label}：頁面顯示共 ${shown} 筆，和抓到的列數一致`);
-    stats[isCancelled ? "cancelled" : "active"] = { raw, pages: pageCount, queries: parts.length, shown: shownAll ? shown : null };
+    stats[isCancelled ? "cancelled" : "active"] = { raw, pages: pageCount, queries: state.queries - queriesBefore, shown: shownAll ? shown : null };
   }
   if (state.pageSize) {
     notes.push(`⚠️ 找不到「下一頁」：一頁最多顯示 ${state.pageSize} 筆，已改成拆日期區間補查（拆了 ${state.splits} 次），資料是完整的`);

@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
-import { MAX_RANGE_DAYS, startMockSite } from "./mock-site.mjs";
+import { MAX_RANGE_DAYS, mockOrders, startMockSite } from "./mock-site.mjs";
 import { installReadOnlyGuard } from "../lib/guard.mjs";
 import { login } from "../lib/session.mjs";
 import { PO_STATUS_POST_RULE } from "../lib/po-status.mjs";
@@ -92,7 +92,8 @@ function assertCompleteData(out, data) {
   assert.equal(shipped.invoice_tax, 1426);
   assert.equal(shipped.invoice_amount_taxed, 29941);
   assert.equal(shipped.vendor_no, "100383");
-  assert.match(shipped.batch_month, /^\d{6}$/);
+  assert.match(shipped.batch_month, /^20\d{2}-\d{2}$/);
+  assert.match(out, /1105712675 .*批號 20\d{2}-\d{2}/);
   assert.equal(shipped.is_cancelled, false);
   assert.ok(!("row_no" in shipped));
   assert.equal(data.rows.filter((r) => r.po_number === "1053334597").length, 2);
@@ -137,6 +138,20 @@ test("訂單狀態查詢：找不到分頁按鈕（一頁 10 筆被截斷）時�
   assert.match(out, /1000000001 {2}❓ 不在這次 .* 的查詢結果裡\n {4}用 PO 號單獨查（近 36 個月）：未取消 .*狀態「已入帳」.*發票 ZZ00000000/);
   assert.match(out, /1999999999 {2}❓ 不在這次 .* 的查詢結果裡\n {4}用 PO 號單獨查（近 36 個月）也查不到/);
   assert.deepEqual(Object.keys(data.lookups).sort(), ["1000000001", "1999999999"]);
+});
+
+test("訂單狀態查詢：真實網站的圖片分頁（First/Previous/Next/Last），翻頁後知道一頁幾筆就不再多拆", { skip, timeout: 300_000 }, async () => {
+  // 一頁 11 筆：未取消 12 筆要翻 2 頁；再加 8 張已取消，已取消共 10 筆（≥10 但不滿一頁，不該拆）
+  const orders = mockOrders();
+  const template = orders.find((o) => o.po === "1105693708");
+  for (let i = 0; i < 8; i++) orders.push({ ...template, po: `120000000${i}` });
+  const { out, data } = await runPoStatus({ pager: "images", pageSize: 11, maxRangeDays: null, orders });
+  assert.match(out, /未取消：12 筆（2 頁）｜已取消：10 筆（1 頁）/);
+  assert.match(out, /img「Next」/);
+  assert.match(out, /文字 .*1 \/ 2 頁/);
+  assert.match(out, /查詢次數：2/);
+  assert.doesNotMatch(out, /拆日期區間/);
+  assert.equal(data.rows.filter((r) => !r.is_cancelled).length, 12);
 });
 
 test("訂單狀態查詢：只有頁碼（1 2 3）的分頁", { skip, timeout: 300_000 }, async () => {

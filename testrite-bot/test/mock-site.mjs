@@ -48,7 +48,8 @@ export function mockOrders(today = taipeiToday()) {
     invoiceDate: day(opts.invDay ?? null),
     taxed: opts.taxed ?? "",
     tax: opts.taxed ? String(Number(opts.taxed.replace(/,/g, "")) - Number(opts.untaxed.replace(/,/g, ""))) : "",
-    batch: opts.inv ? day(opts.invDay).slice(0, 7).replace("/", "") : "",
+    // 真實網站的批號年月是民國年，例如 11510
+    batch: opts.inv ? `${Number(day(opts.invDay).slice(0, 4)) - 1911}${day(opts.invDay).slice(5, 7)}` : "",
     cancelled: Boolean(opts.cancelled),
   });
   return [
@@ -165,7 +166,8 @@ const parseYmd = (s) => {
 /**
  * 查詢結果頁。options：
  * - pageSize：一頁幾筆
- * - pager："link"（「下一頁」連結＋「共 N 筆」）、"numbers"（只有頁碼 1 2 3）、"none"（只顯示第一頁，沒有分頁）
+ * - pager："link"（「下一頁」連結＋「共 N 筆」）、"images"（真實網站的 First/Previous/Next/Last 圖片）、
+ *   "numbers"（只有頁碼 1 2 3）、"none"（只顯示第一頁，沒有分頁）
  * - maxRangeDays：查詢區間上限（null 表示不限）
  */
 function poStatusPage(form, orders, { pageSize, pager, maxRangeDays }) {
@@ -203,6 +205,14 @@ function poStatusPage(form, orders, { pageSize, pager, maxRangeDays }) {
   if (pager === "link") {
     const next = pageNo < pageCount ? `<a href="javascript:void(0)" onclick="goPage(${pageNo + 1})">下一頁</a>` : "";
     footer = `<div>共 ${rows.length} 筆，第 ${pageNo} 頁 ${next}</div>`;
+  } else if (pager === "images") {
+    // 真實網站的樣子：First / Previous / 頁碼 / Next / Last 圖片按鈕＋「1 / 2 頁」。最後一頁的 Next 還能按，但會回到同一頁
+    const img = (alt, n) => `<a href="javascript:void(0)" onclick="goPage(${n})"><img alt="${alt}" width="16" height="16"></a>`;
+    const numbers = Array.from({ length: pageCount }, (_, i) =>
+      i + 1 === pageNo ? `<b>${i + 1}</b>` : `<a href="javascript:void(0)" onclick="goPage(${i + 1})">${i + 1}</a>`,
+    );
+    footer = `<div>${img("First", 1)} ${img("Previous", Math.max(1, pageNo - 1))} ${numbers.join(" ")} ${img("Next", Math.min(pageCount, pageNo + 1))} ${img("Last", pageCount)}
+      <span>${pageNo} / ${pageCount} 頁</span> <input type="button" value="回查詢頁面"></div>`;
   } else if (pager === "numbers") {
     const links = Array.from({ length: pageCount }, (_, i) =>
       i + 1 === pageNo ? `<b>${i + 1}</b>` : `<a href="javascript:void(0)" onclick="goPage(${i + 1})">${i + 1}</a>`,
