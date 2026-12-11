@@ -1,0 +1,189 @@
+// ERP（Supabase）存取：直接呼叫 PostgREST（/rest/v1），不另外裝 supabase-js。
+// 用 service role key（只放在 fore-bot 主機的 .env，不會出現在前端），錯誤訊息不印 key。
+
+export class ErpError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "ErpError";
+  }
+}
+
+const PAGE_SIZE = 1000; // Supabase 預設一次最多回 1000 筆
+const IN_CHUNK = 50; // in.(...) 一次最多帶幾個值，避免網址太長
+
+const chunks = (values, size = IN_CHUNK) =>
+  Array.from({ length: Math.ceil(values.length / size) }, (_, i) => values.slice(i * size, (i + 1) * size));
+
+/** PostgREST in.(...) 的值：一律加雙引號，裡面的引號和反斜線跳脫 */
+export function inList(values) {
+  return `in.(${values.map((v) => `"${String(v).replace(/(["\\])/g, "\\$1")}"`).join(",")})`;
+}
+
+/**
+ * @param {object} p
+ * @param {string} p.url  Supabase 專案網址，例如 https://xxxx.supabase.co
+ * @param {string} p.key  service role key（舊的 JWT 格式或新的 sb_secret_ 格式都可以）
+ */
+export function createErpClient({ url, key, fetchImpl = fetch }) {
+  if (!url || !key) throw new ErpError("ERP 連線沒有設定 SUPABASE_URL 或 SUPABASE_SERVICE_ROLE_KEY");
+  const base = `${url.replace(/\/+$/, "")}/rest/v1`;
+  const headers = { apikey: key, "Content-Type": "application/json" };
+  // 舊格式的 key 是 JWT，要放 Authorization；新格式（sb_secret_）只放 apikey
+  if (key.startsWith("eyJ")) headers.Authorization = `Bearer ${key}`;
+  const hide = (text) => String(text ?? "").split(key).join("<key>");
+
+  async function request(method, table, { query = {}, body, prefer } = {}) {
+    const qs = new URLSearchParams(query).toString();
+    let res;
+    try {
+      res = await fetchImpl(`${base}/${table}${qs ? `?${qs}` : ""}`, {
+        method,
+        headers: prefer ? { ...headers, Prefer: prefer } : headers,
+        body: body === undefined ? undefined : JSON.stringify(body),
+        signal: AbortSignal.timeout(30_000),
+      });
+    } catch (error) {
+      throw new ErpError(`ERP 連不上（${method} ${table}）：${hide(error.cause?.code || error.message)}`);
+    }
+    const text = await res.text();
+    if (!res.ok) {
+      let detail = text;
+      try {
+        const json = JSON.parse(text);
+        detail = [json.message, json.details, json.hint].filter(Boolean).join("；");
+      } catch {
+        // 不是 JSON 就用原文
+      }
+      throw new ErpError(`ERP ${method} ${table} 失敗（HTTP ${res.status}）：${hide(detail).slice(0, 300)}`);
+    }
+    return text ? JSON.parse(text) : null;
+  }
+
+  /** 讀全部（自動分頁）。query 要帶 order，分頁才穩定 */
+  async function selectAll(table, query) {
+    const out = [];
+    for (let offset = 0; ; offset += PAGE_SIZE) {
+      const rows = await request("GET", table, { query: { ...query, limit: String(PAGE_SIZE), offset: String(offset) } });
+      out.push(...rows);
+      if (rows.length < PAGE_SIZE) return out;
+    }
+  }
+
+  /** column in (values) 的查詢，值太多時分批 */
+  async function selectIn(table, column, values, query = {}) {
+    const unique = [...new Set(values.filter((v) => v !== null && v !== undefined))];
+    const out = [];
+    for (const part of chunks(unique)) out.push(...(await selectAll(table, { ...query, [column]: inList(part) })));
+    return out;
+  }
+
+  return {
+    selectAll,
+    selectIn,
+    insert: (table, rows) => request("POST", table, { body: rows, prefer: "return=representation" }),
+    update: (table, query, patch) => request("PATCH", table, { query, body: patch, prefer: "return=representation" }),
+  };
+}
+
+export const HOLA_CHANNEL_NAME = "Hola";
+
+/**
+ * 讀 ERP 的 Hola 訂單（含已刪除的，比對特力資料用得到）和每張訂單的商品名稱。
+ * 回傳 [{ id, order_number, status, shipped_date, deleted_at, internal_notes, external_po_number, items: [名稱] }]
+ */
+export async function loadHolaOrders(erp) {
+  const channels = await erp.selectAll("channels", { select: "id", name: `eq.${HOLA_CHANNEL_NAME}`, order: "id" });
+  if (!channels.length) throw new ErpError(`ERP 找不到名稱是「${HOLA_CHANNEL_NAME}」的通路`);
+  const customers = await erp.selectIn("customers", "channel_id", channels.map((c) => c.id), { select: "id", order: "id" });
+  if (!customers.length) return [];
+  const orders = await erp.selectIn("orders", "customer_id", customers.map((c) => c.id), {
+    select: "id,order_number,status,shipped_date,deleted_at,internal_notes,external_po_number",
+    order: "id",
+  });
+  const items = await erp.selectIn("order_items", "order_id", orders.map((o) => o.id), {
+    select: "order_id,custom_name,variant_id,line_order",
+    order: "id",
+  });
+  const variants = await erp.selectIn("product_variants", "id", items.map((i) => i.variant_id), {
+    select: "id,series_id",
+    order: "id",
+  });
+  const series = await erp.selectIn("product_series", "id", variants.map((v) => v.series_id), {
+    select: "id,series_name",
+    order: "id",
+  });
+  const seriesName = new Map(series.map((s) => [s.id, s.series_name]));
+  const variantName = new Map(variants.map((v) => [v.id, seriesName.get(v.series_id) || ""]));
+  const itemsByOrder = new Map();
+  for (const item of [...items].sort((a, b) => (a.line_order ?? 0) - (b.line_order ?? 0))) {
+    const name = item.custom_name || variantName.get(item.variant_id) || "";
+    if (!itemsByOrder.has(item.order_id)) itemsByOrder.set(item.order_id, []);
+    if (name) itemsByOrder.get(item.order_id).push(name);
+  }
+  return orders
+    .map((o) => ({ ...o, items: itemsByOrder.get(o.id) || [] }))
+    .sort((a, b) => a.order_number.localeCompare(b.order_number));
+}
+
+/** 回填一張訂單的 PO 號；只在欄位還是空的時候寫，回傳是否真的寫入 */
+export async function saveOrderPo(erp, orderId, po) {
+  const rows = await erp.update(
+    "orders",
+    { id: `eq.${orderId}`, external_po_number: "is.null", select: "id" },
+    { external_po_number: po },
+  );
+  return rows.length === 1;
+}
+
+/** 未解決的異常＋最近手動標記已處理的異常（判斷「已處理後異常仍在」要用） */
+export async function loadAlerts(erp, { manualSince }) {
+  const select = "id,kind,external_ref,order_id,first_seen,last_seen,last_notified,resolved_at,resolution";
+  const open = await erp.selectAll("testrite_alerts", { select, resolved_at: "is.null", order: "id" });
+  const manual = await erp.selectAll("testrite_alerts", {
+    select,
+    resolution: "eq.manual",
+    last_seen: `gte.${manualSince}`,
+    order: "id",
+  });
+  return [...open, ...manual];
+}
+
+/**
+ * 把 planAlerts 的結果寫回 testrite_alerts。
+ * 回傳新增後的 id 對照（kind|external_ref → id），通知成功後用來更新 last_notified。
+ */
+export async function applyAlertPlan(erp, plan, { now }) {
+  const nowIso = now.toISOString();
+  const newIds = new Map();
+  if (plan.inserts.length) {
+    const rows = await erp.insert(
+      "testrite_alerts",
+      plan.inserts.map((f) => ({
+        kind: f.kind,
+        external_ref: f.external_ref,
+        order_id: f.order_id,
+        message: f.message,
+        detail: f.detail,
+        first_seen: nowIso,
+        last_seen: nowIso,
+      })),
+    );
+    for (const r of rows) newIds.set(`${r.kind}|${r.external_ref}`, r.id);
+  }
+  for (const t of plan.touches) await erp.update("testrite_alerts", { id: `eq.${t.id}`, select: "id" }, t.patch);
+  for (const ids of chunks(plan.resolves)) {
+    await erp.update(
+      "testrite_alerts",
+      { id: inList(ids), resolved_at: "is.null", select: "id" },
+      { resolved_at: nowIso, resolution: "auto" },
+    );
+  }
+  return newIds;
+}
+
+/** 通知送出後，記下通知時間 */
+export async function markNotified(erp, ids, { now }) {
+  for (const part of chunks(ids)) {
+    await erp.update("testrite_alerts", { id: inList(part), select: "id" }, { last_notified: now.toISOString() });
+  }
+}

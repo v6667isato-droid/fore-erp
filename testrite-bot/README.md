@@ -14,6 +14,8 @@
   （權限 600，已被 .gitignore 排除）。不貼到聊天、LINE 或雲端文件。
 - **log 不印機密：** 不印 OTP、密碼、cookie、token。偵察輸出會遮掉帳號、金額和網址參數。
 - **登入最多試 2 次：** 失敗就停，避免帳號被鎖。
+- **ERP 金鑰也只在主機上：** `SUPABASE_SERVICE_ROLE_KEY`（可以讀寫整個 ERP）和 `TELEGRAM_BOT_TOKEN`
+  一樣只放在 fore-bot 的 `.env`，錯誤訊息和 log 都不會印出來。
 
 ## 檔案
 
@@ -26,9 +28,13 @@
 | `lib/guard.mjs` | 唯讀保護：攔下送往特力的非 GET 請求 |
 | `lib/legacy.mjs` | 舊系統頁面（iframe 裡的 `/TLW/*.action`）共用工具：開頁面、按按鈕、設日期 |
 | `lib/po-status.mjs` | 訂單狀態查詢（InvPoStatusQuery）：查詢、翻頁、解析表格 |
+| `lib/daily-check.mjs` | 每日檢查的判斷邏輯：PO 號擷取、異常判斷（A／C／D／F）、防重複通知、訊息格式 |
+| `lib/erp.mjs` | ERP（Supabase PostgREST）讀寫：Hola 訂單、PO 號回填、`testrite_alerts` |
+| `lib/telegram.mjs` | Telegram 推播（Bot API sendMessage） |
 | `recon.mjs` | 第 1 步：選單偵察（`npm run recon`） |
 | `po-status.mjs` | 第 2 步：訂單狀態查詢爬蟲（`npm run po-status`） |
-| `test/` | 單元測試＋模擬特力站的整合測試（`npm test`） |
+| `daily-check.mjs` | 第 4 步：每日異常檢查（`npm run daily-check`） |
+| `test/` | 單元測試＋模擬特力站、模擬 ERP／Telegram 的整合測試（`npm test`） |
 
 ## 在 fore-bot 主機上安裝（第一次）
 
@@ -77,3 +83,28 @@ cd ~/fore-erp && git pull && cd testrite-bot && npm ci
 | `npm run po-status -- --po 1105712675,1053334924` | 另外列出這幾張 PO 的狀態和發票號（不含金額） |
 | `npm run po-status -- --months 6` | 改查 6 個月（1～24） |
 | `npm test` | 跑測試（整合測試用本機模擬站，不會連到特力） |
+| `npm run daily-check -- --dry-run` | 每日檢查試跑：登入特力、讀 ERP、判斷異常，印出結果和「會送出」的 Telegram 訊息，**不寫 ERP、不推播** |
+| `npm run daily-check` | 每日檢查正式跑：回填新訂單的 PO 號、寫入 `testrite_alerts`、推播新的異常 |
+
+## 每日檢查（第 4 步）
+
+需要在 `.env` 加上 `SUPABASE_URL`、`SUPABASE_SERVICE_ROLE_KEY`、`TELEGRAM_BOT_TOKEN`、`TELEGRAM_CHAT_ID`（見 `env.example`）。
+沒設定 Telegram 也能跑，只是不推播；之後設定好，下次執行會補送還沒通知過的異常。
+
+| 異常 | 判斷 |
+|---|---|
+| 已出貨未驗收（A） | ERP 出貨日超過 7 天，特力仍是「訂單未驗收」 |
+| 特力已取消（F） | 特力已取消，ERP 訂單還沒出貨（已刪除的訂單不算） |
+| ERP 沒有這張訂單（D） | 特力上未取消的 PO，ERP 的 Hola 訂單找不到，或只有已刪除的訂單 |
+| 已驗收未開票（C） | 特力驗收超過 3 天，發票欄位空白 |
+| 到貨率扣款（E） | 要下載「應付帳款對帳單」報表，第 5 步做好報表下載後接上 |
+| 交期快到（B） | 特力的訂單狀態查詢沒有預計交貨日，先不做（TODO） |
+
+- 查的是下單日期過去 8 個月、所有狀態的訂單。
+- **防重複通知：** 同一個異常（種類＋PO）只記一筆。第一次出現時通知，之後每 7 天提醒一次，直到解決。
+  異常消失（例如店家補驗收了）會自動解除；在 ERP 標記「已處理」後，只要異常一直都在就不再通知，
+  消失超過 3 天後又出現才當成新的異常。
+- **PO 號回填：** ERP 新的 Hola 訂單只要備註寫「訂單編號：XXXXXXXXXX」，每日檢查會自動填進
+  `orders.external_po_number`。抓不到或有多個號碼的，會列在輸出的「PO 號待人工補」。
+- **失敗也會通知：** 登入或查詢失敗時推一則「❌ 特力每日檢查失敗」，避免檢查默默停掉。
+- 完整結果存成 `output/daily-check-*.json`（權限 600）。

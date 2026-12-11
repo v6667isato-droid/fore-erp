@@ -47,3 +47,26 @@ export function getTestriteConfig(env = loadEnvFile()) {
   const baseUrl = (process.env.TESTRITE_BASE_URL || env.TESTRITE_BASE_URL || DEFAULT_BASE_URL).replace(/\/+$/, "");
   return { user, secret, baseUrl };
 }
+
+/** ERP（Supabase）連線設定：service role key 只放在 fore-bot 主機的 .env */
+export function getErpConfig(env = loadEnvFile()) {
+  const url = (env.SUPABASE_URL || "").trim();
+  const key = (env.SUPABASE_SERVICE_ROLE_KEY || "").trim();
+  if (!url) throw new Error(".env 缺少 SUPABASE_URL（Supabase 專案網址）");
+  if (!key) throw new Error(".env 缺少 SUPABASE_SERVICE_ROLE_KEY（每日檢查要讀寫 ERP）");
+  return { url, key };
+}
+
+/**
+ * Telegram 推播設定。沒設定時回傳 null（每日檢查照跑，只是不推播）。
+ * TELEGRAM_CHAT_ID 可以填多個，用逗號分開。TELEGRAM_API_BASE 只給測試用。
+ */
+export function getTelegramConfig(env = loadEnvFile()) {
+  const token = (env.TELEGRAM_BOT_TOKEN || "").trim();
+  const chatIds = (env.TELEGRAM_CHAT_ID || "").split(/[,\s]+/).filter(Boolean);
+  if (!token && !chatIds.length) return null;
+  if (!token) throw new Error(".env 有 TELEGRAM_CHAT_ID，但缺少 TELEGRAM_BOT_TOKEN");
+  if (!chatIds.length) throw new Error(".env 有 TELEGRAM_BOT_TOKEN，但缺少 TELEGRAM_CHAT_ID");
+  const apiBase = process.env.TELEGRAM_API_BASE || env.TELEGRAM_API_BASE || undefined;
+  return { token, chatIds, apiBase };
+}
