@@ -11,10 +11,12 @@
     "recon": "node recon.mjs",
     "po-status": "node po-status.mjs",
     "daily-check": "node daily-check.mjs",
+    "reports": "node reports.mjs",
     "test": "node --test test/*.test.mjs"
   },
   "dependencies": {
     "otplib": "^13.6.0",
-    "playwright": "^1.65.2"
+    "playwright": "^1.65.2",
+    "xlsx": "0.18.5"
   }
 }

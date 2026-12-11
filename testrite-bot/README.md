@@ -14,6 +14,8 @@
   （權限 600，已被 .gitignore 排除）。不貼到聊天、LINE 或雲端文件。
 - **log 不印機密：** 不印 OTP、密碼、cookie、token。偵察輸出會遮掉帳號、金額和網址參數。
 - **登入最多試 2 次：** 失敗就停，避免帳號被鎖。
+- **報表例外（Patrick 2026/12/12 同意）：** 只有「銀行電匯對帳單」和「應付帳款對帳單」兩頁可以按「列印」、
+  到「我的報表」下載。列印只產生報表，不改特力的資料；其他頁面的列印和所有送出類按鈕照樣擋掉。
 - **ERP 金鑰也只在主機上：** `SUPABASE_SERVICE_ROLE_KEY`（可以讀寫整個 ERP）和 `TELEGRAM_BOT_TOKEN`
   一樣只放在 fore-bot 的 `.env`，錯誤訊息和 log 都不會印出來。
 
@@ -31,9 +33,14 @@
 | `lib/daily-check.mjs` | 每日檢查的判斷邏輯：PO 號擷取、異常判斷（A／C／D／F）、防重複通知、訊息格式 |
 | `lib/erp.mjs` | ERP（Supabase PostgREST）讀寫：Hola 訂單、PO 號回填、`testrite_alerts` |
 | `lib/telegram.mjs` | Telegram 推播（Bot API sendMessage） |
+| `lib/report.mjs` | 非同步報表：按列印（只限兩個報表頁）→ 我的報表排隊 → 下載 |
+| `lib/xls.mjs` | 讀 Excel（xls／xlsx／HTML）、結構傾印、金額和日期轉換 |
+| `lib/pay-bank.mjs` | 銀行電匯對帳單解析（依匯款日期分組）、和規格測試資料比對 |
+| `lib/pay-report.mjs` | 應付帳款對帳單解析：找未達交貨率扣款和它的營業稅 |
 | `recon.mjs` | 第 1 步：選單偵察（`npm run recon`） |
 | `po-status.mjs` | 第 2 步：訂單狀態查詢爬蟲（`npm run po-status`） |
 | `daily-check.mjs` | 第 4 步：每日異常檢查（`npm run daily-check`） |
+| `reports.mjs` | 第 5 步：下載並解析電匯對帳單、應付帳款對帳單（`npm run reports`） |
 | `test/` | 單元測試＋模擬特力站、模擬 ERP／Telegram 的整合測試（`npm test`） |
 
 ## 在 fore-bot 主機上安裝（第一次）
@@ -85,6 +92,9 @@ cd ~/fore-erp && git pull && cd testrite-bot && npm ci
 | `npm test` | 跑測試（整合測試用本機模擬站，不會連到特力） |
 | `npm run daily-check -- --dry-run` | 每日檢查試跑：登入特力、讀 ERP、判斷異常，印出結果和「會送出」的 Telegram 訊息，**不寫 ERP、不推播** |
 | `npm run daily-check` | 每日檢查正式跑：回填新訂單的 PO 號、寫入 `testrite_alerts`、推播新的異常 |
+| `npm run reports -- --verify` | 下載規格測試資料那段期間的電匯對帳單和應付帳款對帳單，和 8/3、10/1、12/1 三筆匯款比對 |
+| `npm run reports` | 下載電匯對帳單（預計匯款日期上個月 1 日～本月 5 日）和應付帳款對帳單（入帳年月 3 個月前～2 個月後） |
+| `npm run reports -- --only bank` | 只下載其中一份（`bank` 電匯對帳單、`pay` 應付帳款對帳單） |
 
 ## 每日檢查（第 4 步）
 
@@ -108,6 +118,14 @@ cd ~/fore-erp && git pull && cd testrite-bot && npm ci
   `orders.external_po_number`。抓不到或有多個號碼的，會列在輸出的「PO 號待人工補」。
 - **失敗也會通知：** 登入或查詢失敗時推一則「❌ 特力每日檢查失敗」，避免檢查默默停掉。
 - 完整結果存成 `output/daily-check-*.json`（權限 600）。
+
+## 報表下載（第 5 步）
+
+- 按列印後，報表會進特力的「我的報表」排隊，程式每 10 秒看一次，最多等 6 分鐘，完成後下載。
+  「我的報表」的報表 7 天後特力會自動清除。
+- 下載的檔案、結構傾印（`*.dump.txt`，給人對照版面）存在 `output/reports/`，權限 600，含金額，只留在主機上。
+- 讀 Excel 用 `xlsx` 0.18.5（npm 上最後一版）。這版有兩個已知問題，都要讀「刻意做壞的檔案」才會發生；
+  我們只讀特力網站下載的報表，所以先用這版。`npm audit` 會顯示警告。
 
 ## 之後要做（8 個步驟完成後）
 

@@ -4,31 +4,23 @@
 import http from "node:http";
 import { verifySync, createGuardrails } from "otplib";
 import { addDays, isoDate, taipeiToday } from "../lib/legacy.mjs";
+import { bankRows, payBankPage, payReportPage, payRows, reportQueuePage, workbookBuffer } from "./mock-reports.mjs";
 
 const guardrails = createGuardrails({ MIN_SECRET_BYTES: 10 });
 
 export const PAGE_SIZE = 5;
 export const MAX_RANGE_DAYS = 92;
 
+// 銀行電匯對帳單、應付帳款對帳單、我的報表由 mock-reports.mjs 動態產生（這裡只用來產生選單連結）
 const LEGACY_PAGES = {
-  "PayBankReport.action": {
-    title: "銀行電匯對帳單",
-    form: `預計匯款日期 <input type="text" name="payDateStart" readonly> 報表格式 <select name="fmt"><option>PDF</option><option>Excel</option></select>
-      <button onclick="fetch('/TLW/ReportPrint.action',{method:'POST'})">列印</button>`,
-  },
-  "PayReport.action": {
-    title: "應付帳款對帳單",
-    form: `入帳年月 <select name="ym"><option>202612</option><option>202611</option></select><button>列印</button>`,
-  },
+  "PayBankReport.action": { title: "銀行電匯對帳單", dynamic: true },
+  "PayReport.action": { title: "應付帳款對帳單", dynamic: true },
   "SupplierFeeSummaryReport.action": { title: "平台交易費彙總表", form: `<button>列印</button>` },
   "WeeklyRateReport.action": {
     title: "每週到貨率暨延誤交貨扣款明細表",
     form: `週次 <select name="week"><option>第 38 週</option></select><button>列印</button>`,
   },
-  "ReportQueue.action": {
-    title: "我的報表",
-    form: `<table><tr><th>報表名稱</th><th>狀態</th><th>下載</th></tr><tr><td>應付帳款對帳單</td><td>完成</td><td>12,345</td></tr></table>`,
-  },
+  "ReportQueue.action": { title: "我的報表", dynamic: true },
   "PoEdi.action": { title: "訂貨單資料下載", form: `<button>下載</button>` },
 };
 
@@ -235,8 +227,14 @@ export async function startMockSite({
   pageSize = PAGE_SIZE,
   pager = "link",
   maxRangeDays = MAX_RANGE_DAYS,
+  downloadMode = "popup",
+  bankRowsData = bankRows(),
+  payRowsData = payRows(),
 }) {
   const posts = [];
+  // 我的報表：一開始就有一份舊的應付帳款對帳單（測試要能分辨哪一份是這次產生的）
+  const jobs = [{ id: 1, name: "應付帳款對帳單", kind: "pay-old", format: "xls", status: "完成", polls: 0 }];
+  const printed = [];
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, "http://localhost");
     const loggedIn = /(^|;\s*)SESSION=ok/.test(req.headers.cookie || "");
@@ -289,6 +287,38 @@ export async function startMockSite({
         }
         return readForm((form) => html(200, poStatusPage(form, orders, { pageSize, pager, maxRangeDays })));
       }
+      if (action === "PayBankReport.action" || action === "PayReport.action") {
+        const bank = action === "PayBankReport.action";
+        const page = bank ? payBankPage() : payReportPage();
+        if (req.method === "GET") return html(200, page);
+        return readForm((form) => {
+          if (form.actionType !== "print") return html(200, page);
+          printed.push({ action, form });
+          jobs.push({ id: jobs.length + 1, name: bank ? "銀行電匯對帳單" : "應付帳款對帳單", kind: bank ? "bank" : "pay", format: form.rptFormat || "pdf", status: "處理中", polls: 0 });
+          return html(200, page.replace("</body>", "<script>alert('報表已排入「我的報表」，完成後請至我的報表下載');</script></body>"));
+        });
+      }
+      if (action === "ReportQueue.action" && req.method === "GET") {
+        // 處理中的報表：被看過 2 次後才完成（測試程式要會等）
+        for (const j of jobs) if (j.status === "處理中" && ++j.polls >= 2) j.status = "完成";
+        return html(200, reportQueuePage(jobs, { downloadMode }));
+      }
+      if (action === "ReportQueue!download.action" && req.method === "GET") {
+        const job = jobs.find((j) => String(j.id) === url.searchParams.get("rptId"));
+        if (!job || job.status !== "完成") return html(404, "找不到報表");
+        if (job.format !== "xls") {
+          res.writeHead(200, { "Content-Type": "application/pdf", "Content-Disposition": 'attachment; filename="report.pdf"' });
+          return res.end("%PDF-1.4 fake");
+        }
+        const rows = job.kind === "bank" ? bankRowsData : job.kind === "pay" ? payRowsData : [["應付帳款對帳單"], ["（舊的報表）"]];
+        const bookType = job.kind === "bank" ? "biff8" : "xlsx";
+        const body = workbookBuffer(rows, bookType);
+        res.writeHead(200, {
+          "Content-Type": bookType === "biff8" ? "application/vnd.ms-excel" : "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+          "Content-Disposition": `attachment; filename="${job.kind}.${bookType === "biff8" ? "xls" : "xlsx"}"`,
+        });
+        return res.end(body);
+      }
       if (req.method === "GET") return html(200, legacyPage(action));
       return html(200, "ok"); // 任何其他 POST（例如列印）：記錄下來，測試會檢查不該出現
     }
@@ -299,6 +329,8 @@ export async function startMockSite({
   return {
     url: `http://127.0.0.1:${port}`,
     posts,
+    jobs,
+    printed,
     close: () => new Promise((resolve) => server.close(resolve)),
   };
 }
