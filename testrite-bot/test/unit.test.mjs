@@ -76,7 +76,8 @@ test("文字遮蔽：帳號、金額、token", () => {
 });
 
 // ---- 第 2 步：日期工具、唯讀保護、訂單狀態解析 ----
-import { addDays, addMonths, assertSafeButton, isoDate, splitRange, taipeiToday } from "../lib/legacy.mjs";
+import { addDays, addMonths, assertSafeButton, daysBetween, isoDate, splitInHalf, splitRange, taipeiToday } from "../lib/legacy.mjs";
+import { HEADERS } from "./mock-site.mjs";
 import { LOGIN_POST_RULES, decide, postFieldNames } from "../lib/guard.mjs";
 import { PO_STATUS_POST_RULE, mapColumns, normalizeRow, parseAmount, parseDate, rowKey } from "../lib/po-status.mjs";
 import { formatSummary } from "../po-status.mjs";
@@ -128,15 +129,16 @@ test("唯讀保護：只放行登入和這個工作的查詢", () => {
   assert.equal(decide("POST", "https://www.google-analytics.com/g/collect", rules), "drop");
 });
 
-test("訂單狀態：表頭對應、日期與金額解析", () => {
-  const headers = ["訂單編號", "店別", "下單日期", "驗收單號", "驗收日期", "訂單狀態", "狀態日期", "驗收金額(未稅)", "發票號碼", "發票日期", "含稅金額", "備註"];
-  const { mapping, unmapped, missing } = mapColumns(headers);
+test("訂單狀態：真實網站的表頭對應、日期與金額解析", () => {
+  const { mapping, unmapped, missing } = mapColumns(HEADERS);
   assert.deepEqual(mapping, [
-    "po_number", "store", "order_date", "receipt_no", "receipt_date", "status", "status_date",
-    "receipt_amount_untaxed", "invoice_no", "invoice_date", "amount_taxed", null,
+    "row_no", "vendor_no", "vendor_name", "po_number", "receipt_no", "store", "order_date", "receipt_date", "status", "status_date",
+    "receipt_amount_untaxed", "invoice_no", "invoice_date", "invoice_amount_untaxed", "invoice_tax", "invoice_amount_taxed", "batch_month",
   ]);
-  assert.deepEqual(unmapped, ["備註"]);
+  assert.deepEqual(unmapped, []);
   assert.deepEqual(missing, []);
+  // 不認得的欄位放 extra，不會不見
+  assert.deepEqual(mapColumns(["訂單編號", "備註"]).unmapped, ["備註"]);
 
   assert.equal(parseDate("2026/12/04"), "2026-12-04");
   assert.equal(parseDate("115/1/4"), "2026-01-04");
@@ -147,14 +149,29 @@ test("訂單狀態：表頭對應、日期與金額解析", () => {
   assert.equal(parseAmount(" "), null);
   assert.equal(parseAmount("—"), null);
 
-  const row = normalizeRow(headers, mapping, ["1105712675", "嘉義店", "2026/12/02", "RC1", "2026/12/05", "發票寄送中", "2026/12/07", "28,515", "HY28514853", "2026/12/07", "29,941", "急件"], { isCancelled: false });
+  const cells = ["7", "100383", "測試家具", "1105712675", "RC1", "HOLA嘉義店", "2026/12/02", "2026/12/02", "發票寄送中,並等待財務審核", "2026/12/04",
+    "28,515", "HY28514853", "2026/12/04", "28,515", "1,426", "29,941", "202612"];
+  const row = normalizeRow([...HEADERS, "備註"], [...mapping, null], [...cells, "急件"], { isCancelled: false });
   assert.equal(row.po_number, "1105712675");
+  assert.equal(row.vendor_no, "100383");
   assert.equal(row.receipt_amount_untaxed, 28515);
-  assert.equal(row.amount_taxed, 29941);
-  assert.equal(row.invoice_date, "2026-12-07");
+  assert.equal(row.invoice_amount_untaxed, 28515);
+  assert.equal(row.invoice_tax, 1426);
+  assert.equal(row.invoice_amount_taxed, 29941);
+  assert.equal(row.invoice_date, "2026-12-04");
+  assert.equal(row.batch_month, "202612");
   assert.equal(row.is_cancelled, false);
+  assert.ok(!("row_no" in row));
   assert.deepEqual(row.extra, { 備註: "急件" });
   assert.equal(rowKey(row), "1105712675|RC1|HY28514853|false");
+});
+
+test("日期：從中間切成兩段", () => {
+  const show = (halves) => halves.map(([a, b]) => `${isoDate(a)}~${isoDate(b)}`);
+  assert.deepEqual(show(splitInHalf({ y: 2025, m: 12, d: 11 }, { y: 2026, m: 12, d: 11 })), ["2025-12-11~2026-06-11", "2026-06-12~2026-12-11"]);
+  assert.deepEqual(show(splitInHalf({ y: 2026, m: 1, d: 1 }, { y: 2026, m: 1, d: 2 })), ["2026-01-01~2026-01-01", "2026-01-02~2026-01-02"]);
+  assert.equal(splitInHalf({ y: 2026, m: 1, d: 1 }, { y: 2026, m: 1, d: 1 }), null);
+  assert.equal(daysBetween({ y: 2025, m: 12, d: 11 }, { y: 2026, m: 12, d: 11 }), 365);
 });
 
 test("訂單狀態摘要：列出指定 PO 的狀態和發票號，不印金額", () => {
@@ -163,21 +180,29 @@ test("訂單狀態摘要：列出指定 PO 的狀態和發票號，不印金額"
     from: "2025-12-10",
     to: "2026-12-10",
     dateMethod: "WdatePicker yyyy/MM/dd",
-    headers: ["訂單編號", "發票號碼", "含稅金額"],
-    mapping: ["po_number", "invoice_no", "amount_taxed"],
+    headers: ["訂單編號", "發票號碼", "發票總額(含稅)"],
+    mapping: ["po_number", "invoice_no", "invoice_amount_taxed"],
     unmapped: [],
     missing: [],
     stats: { active: { raw: 1, pages: 1 }, cancelled: { raw: 1, pages: 1 } },
     notes: [],
     rows: [
-      { ...base, po_number: "1105712675", status: "發票寄送中", invoice_no: "HY28514853", receipt_amount_untaxed: 28515, amount_taxed: 29941, is_cancelled: false },
-      { ...base, po_number: "1105693708", status: "訂單取消", invoice_no: null, receipt_amount_untaxed: null, amount_taxed: null, is_cancelled: true },
+      { ...base, po_number: "1105712675", status: "發票寄送中", invoice_no: "HY28514853", receipt_amount_untaxed: 28515, invoice_amount_taxed: 29941, is_cancelled: false },
+      { ...base, po_number: "1105693708", status: "訂單取消", invoice_no: null, receipt_amount_untaxed: null, invoice_amount_taxed: null, is_cancelled: true },
     ],
   };
-  const text = formatSummary(result, { poList: ["1105712675", "1105693708", "1999999999"] });
+  result.lookups = {
+    1999999999: { months: 36, rows: [] },
+    1000000001: { months: 36, rows: [{ ...base, po_number: "1000000001", order_date: "2025-01-02", status: "已入帳", invoice_no: "ZZ00000000", invoice_amount_taxed: 5250, is_cancelled: false }] },
+    1222222222: { months: 36, rows: [], error: "等不到查詢結果（90 秒）" },
+  };
+  const text = formatSummary(result, { poList: ["1105712675", "1105693708", "1999999999", "1000000001", "1222222222"] });
   assert.match(text, /未取消：1 筆（1 頁）｜已取消：1 筆（1 頁）/);
   assert.match(text, /1105712675 {2}未取消 {2}店別 嘉義店 .*狀態「發票寄送中」.*發票 HY28514853/);
   assert.match(text, /1105693708 {2}已取消/);
-  assert.match(text, /1999999999 {2}❓ 查不到/);
+  assert.match(text, /1999999999 {2}❓ 不在這次 2025-12-10 ～ 2026-12-10 的查詢結果裡\n {4}用 PO 號單獨查（近 36 個月）也查不到/);
+  assert.match(text, /1000000001 {2}❓ 不在這次 .*\n {4}用 PO 號單獨查（近 36 個月）：未取消 {2}店別 嘉義店 {2}下單 2025-01-02 .*發票 ZZ00000000/);
+  assert.match(text, /1222222222 {2}❓ .*\n {4}用 PO 號單獨查失敗：等不到查詢結果/);
+  assert.doesNotMatch(text, /5250|5,250/);
   assert.doesNotMatch(text, /28515|28,515|29941|29,941/);
 });

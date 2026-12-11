@@ -47,6 +47,8 @@ export function mockOrders(today = taipeiToday()) {
     invoiceNo: opts.inv || "",
     invoiceDate: day(opts.invDay ?? null),
     taxed: opts.taxed ?? "",
+    tax: opts.taxed ? String(Number(opts.taxed.replace(/,/g, "")) - Number(opts.untaxed.replace(/,/g, ""))) : "",
+    batch: opts.inv ? day(opts.invDay).slice(0, 7).replace("/", "") : "",
     cancelled: Boolean(opts.cancelled),
   });
   return [
@@ -78,7 +80,11 @@ export function mockOrders(today = taipeiToday()) {
   ];
 }
 
-const HEADERS = ["訂單編號", "店別", "下單日期", "驗收單號", "驗收日期", "訂單狀態", "狀態日期", "驗收金額(未稅)", "發票號碼", "發票日期", "含稅金額"];
+/** 真實網站的結果表頭（2026/12/11 在 fore-bot 實際查詢看到的） */
+export const HEADERS = [
+  "No.", "廠商編號", "廠商名稱", "訂單編號", "驗收單編號", "店別", "下單日期", "驗收日期", "訂單狀態", "狀態日期",
+  "驗收金額(未稅)", "發票號碼", "發票日期", "發票金額(未稅)", "發票稅額", "發票總額(含稅)", "批號年月",
+];
 
 function loginPage(error) {
   return `<!doctype html><html><head><title>Log in to 特力集團 - 夥伴登入</title></head><body>
@@ -133,6 +139,8 @@ function poStatusForm(values = {}) {
 <table class="query">
 <tr><td colspan="2"><input type="radio" id="searchTypePONO" name="searchType" value="PONO" checked>依訂單查詢
   <input type="radio" id="searchTypeRCNO" name="searchType" value="RCNO">依驗收單查詢</td></tr>
+<tr><td>1. 訂單編號：</td><td><input type="text" id="startFormNo" name="startFormNo" value="${v("startFormNo")}"> ~
+  <input type="text" id="endFormNo" name="endFormNo" value="${v("endFormNo")}"></td></tr>
 <tr><td>2. 下單日期：</td><td>
   <input type="text" id="startDate" name="startDate" readonly value="${v("startDate")}" onclick="WdatePicker({dateFmt:'yyyy/MM/dd'})"> ~
   <input type="text" id="endDate" name="endDate" readonly value="${v("endDate")}" onclick="WdatePicker({dateFmt:'yyyy/MM/dd'})"></td></tr>
@@ -154,13 +162,19 @@ const parseYmd = (s) => {
   return m ? Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : null;
 };
 
-function poStatusPage(form, orders) {
+/**
+ * 查詢結果頁。options：
+ * - pageSize：一頁幾筆
+ * - pager："link"（「下一頁」連結＋「共 N 筆」）、"numbers"（只有頁碼 1 2 3）、"none"（只顯示第一頁，沒有分頁）
+ * - maxRangeDays：查詢區間上限（null 表示不限）
+ */
+function poStatusPage(form, orders, { pageSize, pager, maxRangeDays }) {
   const shell = (body, script = "") =>
     `<!doctype html><html><head><title>特力集團零售整合供應鏈平台</title></head><body><h3>訂單狀態查詢</h3>${poStatusForm({ ...form, __submitted: true })}${body}${script}</body></html>`;
   const start = parseYmd(form.startDate);
   const end = parseYmd(form.endDate);
   if (start === null || end === null) return shell("", "<script>alert('下單日期格式錯誤')</script>");
-  if ((end - start) / 86_400_000 > MAX_RANGE_DAYS) return shell("", "<script>alert('查詢區間不可超過3個月')</script>");
+  if (maxRangeDays && (end - start) / 86_400_000 > maxRangeDays) return shell("", "<script>alert('查詢區間不可超過3個月')</script>");
 
   const cancelled = form.cancelStatus === "Y";
   const rows = orders
@@ -169,26 +183,49 @@ function poStatusPage(form, orders) {
       const t = parseYmd(o.orderDate);
       return t >= start && t <= end;
     })
+    .filter((o) => !form.startFormNo || o.po >= form.startFormNo)
+    .filter((o) => !form.endFormNo || o.po <= form.endFormNo)
     .filter((o) => (o.status === "訂單未驗收" ? form.statusCode_A : form.statusCode_1) || o.cancelled)
     .sort((a, b) => a.po.localeCompare(b.po) || a.receiptNo.localeCompare(b.receiptNo));
   if (!rows.length) return shell("<p>查無資料</p>");
 
-  const pageNo = Number(form.pageNo || 1);
-  const pageRows = rows.slice((pageNo - 1) * PAGE_SIZE, pageNo * PAGE_SIZE);
-  const tr = (o) =>
-    `<tr>${[o.po, o.store, o.orderDate, o.receiptNo, o.receiptDate, o.status, o.statusDate, o.untaxed, o.invoiceNo, o.invoiceDate, o.taxed]
+  const pageCount = Math.ceil(rows.length / pageSize);
+  const pageNo = pager === "none" ? 1 : Number(form.pageNo || 1);
+  const pageRows = rows.slice((pageNo - 1) * pageSize, pageNo * pageSize);
+  const tr = (o, i) =>
+    `<tr>${[
+      (pageNo - 1) * pageSize + i + 1, "100383", "測試家具", o.po, o.receiptNo, o.store, o.orderDate, o.receiptDate, o.status, o.statusDate,
+      o.untaxed, o.invoiceNo, o.invoiceDate, o.untaxed, o.tax, o.taxed, o.batch,
+    ]
       .map((c) => `<td>${c}</td>`)
       .join("")}</tr>`;
-  const next = pageNo * PAGE_SIZE < rows.length ? `<a href="javascript:void(0)" onclick="goPage(${pageNo + 1})">下一頁</a>` : "";
+  let footer = "";
+  if (pager === "link") {
+    const next = pageNo < pageCount ? `<a href="javascript:void(0)" onclick="goPage(${pageNo + 1})">下一頁</a>` : "";
+    footer = `<div>共 ${rows.length} 筆，第 ${pageNo} 頁 ${next}</div>`;
+  } else if (pager === "numbers") {
+    const links = Array.from({ length: pageCount }, (_, i) =>
+      i + 1 === pageNo ? `<b>${i + 1}</b>` : `<a href="javascript:void(0)" onclick="goPage(${i + 1})">${i + 1}</a>`,
+    );
+    footer = `<div class="pages">${links.join(" ")}</div>`;
+  }
   return shell(`<table class="grid" border="1">
 <tr>${HEADERS.map((h) => `<th>${h}</th>`).join("")}</tr>
 ${pageRows.map(tr).join("\n")}
-<tr><td colspan="7">合計</td><td>99,999</td><td colspan="2"></td><td>99,999</td></tr>
-</table><div>共 ${rows.length} 筆，第 ${pageNo} 頁 ${next}</div>`);
+<tr><td colspan="10">合計</td><td>99,999</td><td colspan="4"></td><td>99,999</td><td></td></tr>
+</table>${footer}`);
 }
 
 /** 啟動模擬站，回傳 { url, posts, close } */
-export async function startMockSite({ user, secret, orders = mockOrders(), strictMenu = false }) {
+export async function startMockSite({
+  user,
+  secret,
+  orders = mockOrders(),
+  strictMenu = false,
+  pageSize = PAGE_SIZE,
+  pager = "link",
+  maxRangeDays = MAX_RANGE_DAYS,
+}) {
   const posts = [];
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, "http://localhost");
@@ -240,7 +277,7 @@ export async function startMockSite({ user, secret, orders = mockOrders(), stric
             `<!doctype html><html><head><title>特力集團零售整合供應鏈平台</title></head><body><h3>訂單狀態查詢</h3>${poStatusForm()}</body></html>`,
           );
         }
-        return readForm((form) => html(200, poStatusPage(form, orders)));
+        return readForm((form) => html(200, poStatusPage(form, orders, { pageSize, pager, maxRangeDays })));
       }
       if (req.method === "GET") return html(200, legacyPage(action));
       return html(200, "ok"); // 任何其他 POST（例如列印）：記錄下來，測試會檢查不該出現

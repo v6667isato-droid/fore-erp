@@ -182,6 +182,20 @@ export function splitRange(from, to, months) {
   return chunks;
 }
 
+/** 兩個日期相差幾天（to - from） */
+export const daysBetween = (from, to) => Math.round(compareDates(to, from) / 86_400_000);
+
+/** 把 [from, to] 從中間切成兩段；只有一天時回傳 null */
+export function splitInHalf(from, to) {
+  const days = daysBetween(from, to);
+  if (days < 1) return null;
+  const mid = addDays(from, Math.floor(days / 2));
+  return [
+    [from, mid],
+    [addDays(mid, 1), to],
+  ];
+}
+
 /**
  * 設定唯讀的日期欄位（只能用日曆元件的欄位）：直接設值並觸發 change。
  * 格式判斷順序：WdatePicker 的 dateFmt → 欄位原本的值 → jQuery datepicker → 預設 yyyy/MM/dd。

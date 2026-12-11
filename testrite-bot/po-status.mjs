@@ -18,7 +18,10 @@ import { PO_STATUS_POST_RULE, fetchPoStatus } from "./lib/po-status.mjs";
 import { redactText } from "./lib/redact.mjs";
 
 const FIELD_LABELS = {
+  row_no: "（流水號，略過）",
   po_number: "PO",
+  vendor_no: "廠商編號",
+  vendor_name: "廠商名稱",
   store: "店別",
   order_date: "下單日",
   receipt_no: "驗收單號",
@@ -28,7 +31,10 @@ const FIELD_LABELS = {
   receipt_amount_untaxed: "驗收金額(未稅)",
   invoice_no: "發票號",
   invoice_date: "發票日",
-  amount_taxed: "含稅金額",
+  invoice_amount_untaxed: "發票金額(未稅)",
+  invoice_tax: "發票稅額",
+  invoice_amount_taxed: "發票總額(含稅)",
+  batch_month: "批號年月",
 };
 
 const show = (v) => (v === null || v === undefined || v === "" ? "—" : v);
@@ -74,27 +80,43 @@ export function formatSummary(result, { poList = [], user } = {}) {
   out.push("");
 
   if (poList.length) {
+    const describe = (r) =>
+      [
+        r.is_cancelled ? "已取消" : "未取消",
+        `店別 ${show(r.store)}`,
+        `下單 ${show(r.order_date)}`,
+        `狀態「${show(r.status)}」${show(r.status_date)}`,
+        `驗收 ${show(r.receipt_date)}`,
+        `發票 ${show(r.invoice_no)} ${r.invoice_no ? show(r.invoice_date) : ""}`.trim(),
+        r.batch_month ? `批號 ${r.batch_month}` : "",
+      ]
+        .filter(Boolean)
+        .join("  ");
     out.push("== 指定 PO（不含金額）==");
     for (const po of poList) {
       const rows = result.rows.filter((r) => r.po_number === po);
-      if (!rows.length) {
-        out.push(`${po}  ❓ 查不到（不在下單日期範圍內，或 PO 號不對）`);
-        continue;
-      }
-      for (const r of rows) {
-        out.push(
-          [
-            po,
-            r.is_cancelled ? "已取消" : "未取消",
-            `店別 ${show(r.store)}`,
-            `下單 ${show(r.order_date)}`,
-            `狀態「${show(r.status)}」${show(r.status_date)}`,
-            `驗收 ${show(r.receipt_date)}`,
-            `發票 ${show(r.invoice_no)} ${r.invoice_no ? show(r.invoice_date) : ""}`.trim(),
-          ].join("  "),
-        );
-      }
+      for (const r of rows) out.push(`${po}  ${describe(r)}`);
+      if (rows.length) continue;
+      const lookup = result.lookups?.[po];
+      out.push(`${po}  ❓ 不在這次 ${result.from} ～ ${result.to} 的查詢結果裡`);
+      if (!lookup) continue;
+      if (lookup.error) out.push(`    用 PO 號單獨查失敗：${redactText(lookup.error, { user })}`);
+      else if (!lookup.rows.length) out.push(`    用 PO 號單獨查（近 ${lookup.months} 個月）也查不到：PO 號可能不對，或不是這個帳號的訂單`);
+      for (const r of lookup.rows) out.push(`    用 PO 號單獨查（近 ${lookup.months} 個月）：${describe(r)}`);
     }
+    out.push("");
+  }
+
+  const pagerEntries = Object.entries(result.pager || {}).filter(([, p]) => p);
+  if (pagerEntries.length) {
+    out.push("== 分頁（取頁數最多的那次查詢，第 1 頁的按鈕和短文字）==");
+    for (const [label, p] of pagerEntries) {
+      out.push(`${label}：那次查詢 ${p.pageCount} 頁、${p.rows} 筆`);
+      out.push(`${label}：按鈕 ${p.controls.length ? p.controls.map((c) => redactText(c, { user })).join(" / ") : "（沒有）"}`);
+      if (p.lines.length) out.push(`${label}：文字 ${p.lines.map((l) => redactText(l, { user })).join(" / ")}`);
+    }
+    const queries = (result.stats.active?.queries ?? 0) + (result.stats.cancelled?.queries ?? 0);
+    out.push(`查詢次數：${queries}`);
     out.push("");
   }
 
@@ -119,7 +141,8 @@ async function main() {
     config,
     async ({ page, guard }) => {
       try {
-        return { result: await fetchPoStatus(page, config, { months }), violations: guard.violations, allowed: guard.allowed };
+        const result = await fetchPoStatus(page, config, { months, lookupPos: poList });
+        return { result, violations: guard.violations, allowed: guard.allowed };
       } catch (error) {
         // 出錯時也要知道唯讀保護有沒有擋到東西（被擋的請求可能就是頁面打不開的原因）
         const blocked = guard.violations.length ? `唯讀保護擋下：${guard.violations.join("、")}` : "唯讀保護：沒有擋下任何請求";
