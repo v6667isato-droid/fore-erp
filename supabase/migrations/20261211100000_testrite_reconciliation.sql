@@ -2,7 +2,7 @@
 -- 謝木木的通路對帳流程（order／return／adjustment、草稿→已請款→已收款）完全不變，
 -- 這裡只是讓同一組表多容納特力需要的值。
 --
--- 1) orders.external_po_number：特力 PO 號（10 位數）。原本只寫在 internal_notes 的自由文字裡，
+-- 1) orders.external_po_number：通路平台的外部訂單編號（各平台共用；特力為 10 位數 PO 號）。原本只寫在 internal_notes 的自由文字裡，
 --    回填見 20261211100100_backfill_orders_external_po_number.sql。
 -- 2) channel_statement_lines.external_ref：明細來源（PO 號或扣款單號），對不到 ERP 訂單的行也能保留來源。
 -- 3) channel_statement_lines.line_type 放寬：新增特力電匯單的五種行。
@@ -12,7 +12,7 @@
 -- 1) orders.external_po_number
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS external_po_number text;
 COMMENT ON COLUMN orders.external_po_number IS
-  '通路的外部訂單號：特力（HOLA）的 PO 號，10 位數。由 internal_notes「訂單編號：…」回填；每日檢查與月結對帳用它對應特力資料';
+  '通路平台的外部訂單編號，各平台共用（例如特力 HOLA 的 PO 號為 10 位數，其他平台如試試也可存自己的訂單編號）。不設唯一，不同平台的號碼可能重複；比對時請一併看客戶所屬通路。特力訂單由 internal_notes「訂單編號：…」回填，每日檢查與月結對帳用它對應特力資料';
 CREATE INDEX IF NOT EXISTS orders_external_po_number_idx
   ON orders (external_po_number) WHERE external_po_number IS NOT NULL;
 
