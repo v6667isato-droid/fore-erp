@@ -351,6 +351,40 @@ test("ERP 連線：in 清單加引號、JWT 才放 Authorization、錯誤不含 
   assert.equal(seen[1].headers.Authorization, "Bearer eyJhbGciOi.test.sig");
 });
 
+test("ERP 連線：讀取遇到逾時、5xx 自動重試，寫入和 4xx 不重試", async () => {
+  const calls = [];
+  const retries = [];
+  let failures = [];
+  const fake = async (url, init) => {
+    calls.push(init.method);
+    const next = failures.shift();
+    if (next === "timeout") throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+    if (next) return new Response(JSON.stringify({ message: "oops" }), { status: next });
+    return new Response(JSON.stringify([{ id: 1 }]), { status: 200 });
+  };
+  const erp = createErpClient({ url: "https://x.supabase.co", key: "sb_secret_ABC", fetchImpl: fake, retryWaits: [0, 0], onRetry: (m) => retries.push(m) });
+
+  failures = ["timeout", 503];
+  assert.deepEqual(await erp.selectAll("channels", { select: "id" }), [{ id: 1 }]);
+  assert.equal(calls.length, 3);
+  assert.match(retries[0], /^ERP 連不上（GET channels）：The operation was aborted due to timeout，0 秒後重試（第 1 次）$/);
+  assert.match(retries[1], /HTTP 503.*第 2 次/);
+
+  // 重試兩次還是失敗就放棄
+  calls.length = 0;
+  failures = ["timeout", "timeout", "timeout"];
+  await assert.rejects(erp.selectAll("channels", { select: "id" }), /ERP 連不上（GET channels）/);
+  assert.equal(calls.length, 3);
+
+  // 4xx 不重試；寫入（POST）連不上也不重試
+  calls.length = 0;
+  failures = [400];
+  await assert.rejects(erp.selectAll("channels", { select: "id" }), /HTTP 400/);
+  failures = ["timeout"];
+  await assert.rejects(erp.insert("channel_statements", [{ id: 1 }]), /ERP 連不上（POST channel_statements）/);
+  assert.deepEqual(calls, ["GET", "POST"]);
+});
+
 // ---- 整合測試：模擬 ERP 的資料（PO 號對應 mock-site 的 mockOrders）----
 
 const HOLA = "ch-hola";

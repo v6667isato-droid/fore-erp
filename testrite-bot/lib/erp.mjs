@@ -2,11 +2,16 @@
 // 用 service role key（只放在 fore-bot 主機的 .env，不會出現在前端），錯誤訊息不印 key。
 
 export class ErpError extends Error {
-  constructor(message) {
+  /** @param {boolean} retryable 連不上、逾時、5xx、429：等一下再試可能就好了 */
+  constructor(message, retryable = false) {
     super(message);
     this.name = "ErpError";
+    this.retryable = retryable;
   }
 }
+
+/** 讀取（GET）失敗時重試的等待時間：連不上或逾時就等 3 秒、10 秒各再試一次 */
+const RETRY_WAITS = [3_000, 10_000];
 
 const PAGE_SIZE = 1000; // Supabase 預設一次最多回 1000 筆
 const IN_CHUNK = 50; // in.(...) 一次最多帶幾個值，避免網址太長
@@ -23,8 +28,10 @@ export function inList(values) {
  * @param {object} p
  * @param {string} p.url  Supabase 專案網址，例如 https://xxxx.supabase.co
  * @param {string} p.key  service role key（舊的 JWT 格式或新的 sb_secret_ 格式都可以）
+ * @param {number[]} [p.retryWaits]  GET 重試前等幾毫秒（測試用 [0, 0]）
+ * @param {(message: string) => void} [p.onRetry]  重試時的訊息（預設印到 stderr）
  */
-export function createErpClient({ url, key, fetchImpl = fetch }) {
+export function createErpClient({ url, key, fetchImpl = fetch, retryWaits = RETRY_WAITS, onRetry = (m) => console.error(m) }) {
   if (!url || !key) throw new ErpError("ERP 連線沒有設定 SUPABASE_URL 或 SUPABASE_SERVICE_ROLE_KEY");
   const base = `${url.replace(/\/+$/, "")}/rest/v1`;
   const headers = { apikey: key, "Content-Type": "application/json" };
@@ -32,7 +39,24 @@ export function createErpClient({ url, key, fetchImpl = fetch }) {
   if (key.startsWith("eyJ")) headers.Authorization = `Bearer ${key}`;
   const hide = (text) => String(text ?? "").split(key).join("<key>");
 
-  async function request(method, table, { query = {}, body, prefer } = {}) {
+  /**
+   * 讀取（GET）遇到連不上、逾時、5xx、429 會自動重試（Supabase 偶爾會卡一下）；
+   * 寫入不重試，避免第一次其實寫進去了又寫一次。
+   */
+  async function request(method, table, options = {}) {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return await requestOnce(method, table, options);
+      } catch (error) {
+        if (method !== "GET" || !error.retryable || attempt >= retryWaits.length) throw error;
+        const wait = retryWaits[attempt];
+        onRetry(`${error.message}，${Math.round(wait / 1000)} 秒後重試（第 ${attempt + 1} 次）`);
+        await new Promise((resolve) => setTimeout(resolve, wait));
+      }
+    }
+  }
+
+  async function requestOnce(method, table, { query = {}, body, prefer } = {}) {
     const qs = new URLSearchParams(query).toString();
     let res;
     try {
@@ -43,9 +67,15 @@ export function createErpClient({ url, key, fetchImpl = fetch }) {
         signal: AbortSignal.timeout(30_000),
       });
     } catch (error) {
-      throw new ErpError(`ERP 連不上（${method} ${table}）：${hide(error.cause?.code || error.message)}`);
+      throw new ErpError(`ERP 連不上（${method} ${table}）：${hide(error.cause?.code || error.message)}`, true);
     }
-    const text = await res.text();
+    let text;
+    try {
+      text = await res.text();
+    } catch (error) {
+      // 讀回應讀到一半逾時或斷線
+      throw new ErpError(`ERP 連不上（${method} ${table}）：${hide(error.cause?.code || error.message)}`, true);
+    }
     if (!res.ok) {
       let detail = text;
       try {
@@ -54,7 +84,7 @@ export function createErpClient({ url, key, fetchImpl = fetch }) {
       } catch {
         // 不是 JSON 就用原文
       }
-      throw new ErpError(`ERP ${method} ${table} 失敗（HTTP ${res.status}）：${hide(detail).slice(0, 300)}`);
+      throw new ErpError(`ERP ${method} ${table} 失敗（HTTP ${res.status}）：${hide(detail).slice(0, 300)}`, res.status >= 500 || res.status === 429);
     }
     return text ? JSON.parse(text) : null;
   }
