@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { dateInText, readWorkbook, sniffFileType, toAmount } from "../lib/xls.mjs";
 import { classifyLine, parsePayBank, verifyAgainstTestData } from "../lib/pay-bank.mjs";
 import { parsePayReport } from "../lib/pay-report.mjs";
-import { REPORT_DENY_BODY, REPORT_POST_RULES, clickPrintButton, generateReport, payBankConditions } from "../lib/report.mjs";
+import { REPORT_DENY_BODY, REPORT_DENY_RULES, REPORT_POST_RULES, clickPrintButton, generateReport, payBankConditions } from "../lib/report.mjs";
 import { openLegacyFrame } from "../lib/legacy.mjs";
 import { withTestriteSession } from "../lib/session.mjs";
 import { decide, decodeBody } from "../lib/guard.mjs";
@@ -58,8 +58,11 @@ for (const bookType of ["biff8", "xlsx"]) {
       for (const c of r.checks) assert.ok(c.ok, `${r.remit_date} ${c.name}：應為 ${c.expected}，解析出 ${c.actual}`);
     }
     const aug = parsed.remittances[0];
-    assert.equal(aug.lines.filter((l) => l.line_type === "setup_fee").length, 1);
-    assert.equal(aug.lines.find((l) => l.po === "1053334527").receipt_date, "2026-04-30");
+    assert.equal(aug.lines.filter((l) => l.line_type === "platform_fee").length, 6);
+    // 抬頭的日期、時間（數字格子）不能變成明細行
+    assert.equal(aug.lines.length, 14);
+    const line = aug.lines.find((l) => l.po === "1053334527");
+    assert.deepEqual([line.receipt_date, line.invoice_date, line.invoice_no, line.store, line.ym], ["2026-04-30", "2026-05-02", "AB53334527", "1B23 HOLA嘉義店", "2026-05"]);
   });
 }
 
@@ -71,17 +74,32 @@ test("電匯對帳單解析：資料不對時，比對會指出哪裡不同", ()
   assert.deepEqual(oct.checks.filter((c) => !c.ok).map((c) => c.name), ["電匯單總計", "扣款各行"]);
 });
 
-test("應付帳款對帳單：找出到貨率扣款和它的營業稅", () => {
-  const parsed = parsePayReport(readWorkbook(workbookBuffer(payRows(), "xlsx")));
-  assert.deepEqual(parsed.notes, []);
-  assert.equal(parsed.penalties.length, 1);
-  const [p] = parsed.penalties;
-  assert.equal(p.ref, "202638W");
-  assert.equal(p.amount, -13_223);
-  assert.equal(p.tax, -661);
-  assert.equal(p.po, "1105679726");
-  assert.equal(p.ym, "2026-10");
-});
+for (const bookType of ["biff8", "xlsx"]) {
+  test(`應付帳款對帳單（${bookType}）：依入帳年月分段，找出到貨率扣款和它的營業稅`, () => {
+    const parsed = parsePayReport(readWorkbook(workbookBuffer(payRows(), bookType)));
+    assert.deepEqual(parsed.notes, []);
+    // 「挑選入帳年月：2026/06月至2027/02」不能蓋掉各段自己的入帳年月
+    assert.deepEqual(
+      parsed.blocks.map((b) => [b.ym, b.empty, b.expected_remit_date, b.total, b.lines.length]),
+      [
+        ["2026-06", true, null, null, 0],
+        ["2026-07", false, "2026-11-30", 51_481, 2],
+        ["2026-10", false, "2027-02-28", 45_998, 4],
+        ["2026-11", true, null, null, 0],
+      ],
+    );
+    assert.deepEqual(parsed.blocks[1].lines.map((l) => [l.po, l.receipt_date, l.line_type]), [
+      ["1053334678", "2026-06-10", "goods"],
+      ["1053334597", "2026-06-29", "goods"],
+    ]);
+    assert.equal(parsed.penalties.length, 1);
+    const [p] = parsed.penalties;
+    assert.deepEqual(
+      [p.ref, p.refFull, p.amount, p.tax, p.doc_no, p.doc_date, p.ym, p.expected_remit_date, p.po, p.key],
+      ["202638W", "202638W P02", -13_223, -661, "GS00000001", "2026-11-01", "2026-10", "2027-02-28", null, "GS00000001:202638W P02"],
+    );
+  });
+}
 
 test("唯讀保護的報表例外：只放行兩個報表頁和我的報表，刪除之類的照樣擋", () => {
   const base = "https://tpp.testritegroup.com";
@@ -140,7 +158,8 @@ test("--local：不登入，重新解析 output/reports/ 裡最新下載的檔�
   assert.equal(status, 0, `${stderr}\n${stdout}`);
   assert.match(stdout, /沒有登入特力/);
   assert.match(stdout, /✅ 2026-08-03：/);
-  assert.match(stdout, /202638W/);
+  assert.match(stdout, /202638W P02/);
+  assert.doesNotMatch(stdout, /解析備註/);
   assert.doesNotMatch(stdout, /唯讀保護/);
 });
 
@@ -202,7 +221,8 @@ test("報表下載（模擬站）：列印→我的報表排隊→彈出視窗�
   assert.match(stdout, /✅ 2026-08-03：/);
   assert.match(stdout, /✅ 2026-10-01：/);
   assert.match(stdout, /✅ 2026-12-01：/);
-  assert.match(stdout, /202638W「.*未達交貨率扣款.*」-13,223＋營業稅 -661｜PO 1105679726｜入帳年月 2026-10/);
+  assert.match(stdout, /202638W P02「202638W P02 未達交貨率扣款」-13,223＋營業稅 -661＝-13,884｜折讓號碼 GS00000001（2026-11-01）｜入帳 2026-10｜預計匯款 2027-02-28/);
+  assert.match(stdout, /入帳 2026-07｜預計匯款 2026-11-30｜總計 51,481｜貨款 2 行共 51,481/);
   assert.match(stdout, /跳出的訊息：confirm：確定要列印報表？；alert：報表已排入/);
   assert.match(stdout, /唯讀保護：沒有擋下任何請求 ✅/);
   assert.match(stdout, /我的報表：HOLA-銀行電匯對帳單（完成）/);
@@ -225,7 +245,7 @@ test("報表下載（模擬站）：下載是一般連結也接得到", { skip, 
   const { status, stdout, stderr } = await runReports({ downloadMode: "link" }, ["--verify", "--only", "bank"]);
   assert.equal(status, 0, `${stderr}\n${stdout}`);
   assert.match(stdout, /✅ 2026-12-01：/);
-  assert.doesNotMatch(stdout, /應付帳款對帳單：到貨率扣款/);
+  assert.doesNotMatch(stdout, /應付帳款對帳單：解析結果/);
 });
 
 test("報表下載（模擬站）：我的報表裡的名稱跟頁面標題不同，列印後唯一新增的那份照樣下載", { skip, timeout: 180_000 }, async () => {
@@ -285,7 +305,7 @@ test("報表下載（模擬站）：就算有人按了我的報表的「刪除�
         await page.waitForTimeout(1_000);
         violations = guard.violations;
       },
-      { allowPosts: REPORT_POST_RULES, denyBody: REPORT_DENY_BODY },
+      { allowPosts: REPORT_POST_RULES, denyRules: REPORT_DENY_RULES },
     );
     assert.equal(violations.length, 1, violations.join("\n"));
     assert.match(violations[0], /ReportQueue\.action（送出內容像刪除／取消：delIds, method）/);

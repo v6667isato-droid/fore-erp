@@ -2,25 +2,40 @@
 // 每筆匯款：匯款日期、明細（貨款行 PO＋發票＋驗收日＋金額；平台交易費代扣等負數行）、總計（= 匯款金額）。
 // 一份報表可能有多筆匯款，依匯款日期分組。
 //
-// 版面還沒看過真的檔案，所以用表頭文字找欄位，不寫死欄位位置；認不出來的會寫在 notes。
+// 用表頭文字找欄位，不寫死欄位位置；認不出來的會寫在 notes。
+// 實際版面（2026/12/12 下載）：每筆匯款一段，抬頭（日期、時間、匯款日期、帳號）→ 表頭
+// 項次｜進退貨店別｜發票/折讓號｜發票/折讓日期｜訂貨單/合營對帳單/退貨單/折扣名稱｜驗收日期｜金額｜電子憑證｜入帳年月
+// → 明細（貨款「PO#1053334574」、代扣「20260801平台交易費」）→「總計金額：」$19,907。
 import { cellText, dateInText, nonEmpty, toAmount, toIsoDate } from "./xls.mjs";
 
 /** 表頭文字 → 欄位。順序重要：比較明確的放前面 */
 const HEADER_RULES = [
   ["remit_date", /匯款日/],
-  ["invoice_date", /發票日/],
+  ["invoice_date", /發票日|發票\/折讓日/],
   ["receipt_date", /驗收日/],
-  ["invoice_no", /發票號|折讓單號|發票\/折讓/],
+  ["invoice_no", /發票號|折讓單號|發票\/折讓號/],
   ["po", /訂單編號|訂單號|採購單號|^PO/i],
   ["receipt_no", /驗收單號|驗收單編號/],
   ["store", /店別|門市|店名/],
-  ["description", /摘要|說明|項目|備註|內容|類別|科目/],
+  ["ym", /入帳年月/],
+  ["terms", /付款條件/],
+  ["einvoice", /電子憑證/],
+  ["description", /訂貨單|折扣名稱|摘要|說明|項目|備註|內容|類別|科目/],
   ["amount", /金額|應付|總額|合計/],
 ];
 
 const TOTAL_ROW = /總計|合計|匯款金額|實付金額/;
 const SUBTOTAL_ROW = /小計/;
-const PO_IN_TEXT = /(?<!\d)(1\d{9})(?!\d)/;
+const PO_IN_TEXT = /PO#?\s*(\d{10})(?!\d)|(?<!\d)(1\d{9})(?!\d)/i;
+
+/** 文字裡的 PO 號：優先「PO#1053334574」，其次 1 開頭的 10 位數 */
+export function poInText(text) {
+  const m = String(text || "").match(PO_IN_TEXT);
+  return m ? m[1] || m[2] : null;
+}
+
+/** 數字格子其實是日期或時間（Excel 日期序號），不能當金額 */
+const isDateLike = (cell) => cell?.t === "n" && /\d{2,4}[/\-.]\d{1,2}[/\-.]\d{1,2}|\d{1,2}:\d{2}/.test(cell.w || "");
 
 /** 金額欄有好幾個時（未稅、稅額、含稅），挑明細要用的那一欄：含稅＞應付／付款＞總額／合計＞其他「金額」 */
 function pickAmountColumn(columns) {
@@ -79,18 +94,26 @@ function remitDateInRow(row) {
   return dateInText(cells[i].text) || dates[0] || null;
 }
 
-const lastAmount = (row) => {
+/** 一列最右邊的金額（跳過日期、時間、PO 號這種長數字） */
+export const lastAmount = (row) => {
   for (let c = row.length - 1; c >= 0; c--) {
+    if (isDateLike(row[c])) continue;
     const a = toAmount(row[c]);
     if (a !== null && !(row[c]?.t === "s" && /^\d{8,}$/.test(cellText(row[c])))) return a;
   }
   return null;
 };
 
+/** 「2026/03」「2026/03月」→「2026-03」 */
+export function ymText(text) {
+  const m = String(text || "").match(/(\d{4})[/\-年](\d{1,2})/);
+  return m ? `${m[1]}-${m[2].padStart(2, "0")}` : null;
+}
+
 /**
  * 解析電匯對帳單。
  * @returns {{ remittances: Array<{ remit_date, total, lines, sheet }>, notes: string[], header: object|null }}
- *   line：{ row, po, invoice_no, invoice_date, receipt_date, store, description, amount, line_type }
+ *   line：{ row, po, invoice_no, invoice_date, receipt_date, store, description, ym（入帳年月）, amount, line_type }
  */
 export function parsePayBank({ sheets }) {
   const notes = [];
@@ -137,11 +160,12 @@ export function parsePayBank({ sheets }) {
         return;
       }
 
-      const amount = (header.amount !== null ? toAmount(row[header.amount]) : null) ?? lastAmount(row);
+      // 有金額欄就只看金額欄（抬頭的日期、時間格子不能當成明細）；認不出金額欄才找最右邊的金額
+      const amount = header.amount !== null ? toAmount(row[header.amount]) : lastAmount(row);
       if (amount === null) return;
       const get = (key) => (header[key] !== undefined ? cellText(row[header[key]]) : "");
-      const po = (get("po").match(PO_IN_TEXT) || text.match(PO_IN_TEXT) || [])[1] || null;
-      const used = new Set(["po", "invoice_no", "invoice_date", "receipt_date", "store", "receipt_no", "remit_date"].map((k) => header[k]));
+      const po = poInText(get("po")) || poInText(get("description")) || poInText(text);
+      const used = new Set(["po", "invoice_no", "invoice_date", "receipt_date", "store", "receipt_no", "remit_date", "ym", "terms", "einvoice"].map((k) => header[k]));
       for (const a of header.amountColumns) used.add(a.col);
       const description =
         get("description") ||
@@ -161,6 +185,7 @@ export function parsePayBank({ sheets }) {
         receipt_date: header.receipt_date !== undefined ? toIsoDate(row[header.receipt_date]) : null,
         store: get("store") || null,
         description: description || null,
+        ym: ymText(get("ym")),
         amount,
       };
       line.line_type = classifyLine(line);

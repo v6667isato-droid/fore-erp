@@ -16,9 +16,8 @@ import { parseArgs } from "node:util";
 import { pathToFileURL } from "node:url";
 import { BOT_DIR, getTestriteConfig } from "./lib/env.mjs";
 import { withTestriteSession } from "./lib/session.mjs";
-import { addMonths, taipeiToday } from "./lib/legacy.mjs";
 import { redactText } from "./lib/redact.mjs";
-import { REPORT_DENY_BODY, REPORT_POST_RULES, generateReport, payBankConditions, payReportConditions } from "./lib/report.mjs";
+import { REPORT_DENY_RULES, REPORT_POST_RULES, defaultRanges, generateReport, payBankConditions, payReportConditions } from "./lib/report.mjs";
 import { dumpWorkbook, readWorkbook } from "./lib/xls.mjs";
 import { parsePayBank, verifyAgainstTestData } from "./lib/pay-bank.mjs";
 import { parsePayReport } from "./lib/pay-report.mjs";
@@ -57,16 +56,7 @@ function parseYmArg(text, name) {
   return { y: Number(m[1]), m: Number(m[2]) };
 }
 
-/** 預設期間：預計匯款日期上個月 1 日～本月 5 日；入帳年月 3 個月前～2 個月後 */
-export function defaultRanges(today = taipeiToday()) {
-  const lastMonth = addMonths({ ...today, d: 1 }, -1);
-  return {
-    bankFrom: lastMonth,
-    bankTo: { ...today, d: 5 },
-    ymFrom: addMonths({ ...today, d: 1 }, -3),
-    ymTo: addMonths({ ...today, d: 1 }, 2),
-  };
-}
+export { defaultRanges };
 
 export function formatPayBank(parsed, { verify } = {}) {
   const out = ["== 銀行電匯對帳單：解析結果 =="];
@@ -99,12 +89,29 @@ export function formatPayBank(parsed, { verify } = {}) {
 }
 
 export function formatPayReport(parsed) {
-  const out = ["== 應付帳款對帳單：到貨率扣款 =="];
+  const out = ["== 應付帳款對帳單：解析結果（不含平台交易費代扣） =="];
+  for (const b of parsed.blocks) {
+    if (!b.lines.length) {
+      out.push(`- 入帳 ${b.ym}：${b.empty ? "沒有應付帳款" : "沒有明細"}`);
+      continue;
+    }
+    const goods = b.lines.filter((l) => l.line_type === "goods");
+    const deductions = b.lines.filter((l) => l.line_type !== "goods");
+    out.push(
+      `- 入帳 ${b.ym}｜預計匯款 ${b.expected_remit_date || "？"}｜總計 ${fmt(b.total)}｜貨款 ${goods.length} 行共 ${fmt(goods.reduce((s, l) => s + l.amount, 0))}` +
+        (deductions.length ? `｜扣款 ${fmt(deductions.reduce((s, l) => s + l.amount, 0))}` : ""),
+    );
+    for (const l of goods) out.push(`    貨款 PO ${l.po || "？"} 發票 ${l.invoice_no || "—"} 驗收 ${l.receipt_date || "—"} ${fmt(l.amount)}`);
+    for (const l of deductions) out.push(`    ${LINE_LABEL[l.line_type] || l.line_type}「${(l.description || "").slice(0, 40)}」${l.invoice_no ? ` ${l.invoice_no}` : ""} ${fmt(l.amount)}`);
+  }
+  out.push("", "== 到貨率扣款 ==");
   if (!parsed.penalties.length) out.push("（沒有找到未達交貨率扣款）");
   for (const p of parsed.penalties) {
+    const total = p.amount + (p.tax || 0);
     out.push(
-      `- ${p.hasRef ? p.ref : "（無單號）"}「${p.description.slice(0, 40)}」${fmt(p.amount)}` +
-        `${p.tax !== null ? `＋營業稅 ${fmt(p.tax)}` : ""}${p.po ? `｜PO ${p.po}` : ""}${p.ym ? `｜入帳年月 ${p.ym}` : ""}`,
+      `- ${p.refFull || "（無單號）"}「${(p.description || "").slice(0, 40)}」${fmt(p.amount)}` +
+        `${p.tax !== null ? `＋營業稅 ${fmt(p.tax)}＝${fmt(total)}` : ""}` +
+        `｜折讓號碼 ${p.doc_no || "—"}（${p.doc_date || "—"}）｜入帳 ${p.ym}｜預計匯款 ${p.expected_remit_date || "？"}${p.po ? `｜PO ${p.po}` : ""}`,
     );
   }
   if (parsed.notes.length) out.push("解析備註：", ...parsed.notes.map((n) => `- ${n}`));
@@ -228,7 +235,7 @@ async function main() {
           }
         }
       },
-      { allowPosts: REPORT_POST_RULES, denyBody: REPORT_DENY_BODY },
+      { allowPosts: REPORT_POST_RULES, denyRules: REPORT_DENY_RULES },
     );
   } finally {
     clearTimeout(watchdog);

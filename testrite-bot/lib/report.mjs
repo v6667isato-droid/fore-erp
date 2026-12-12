@@ -4,7 +4,7 @@
 // 列印只會產生報表，不會改到特力的訂單、發票或付款資料。其他按鈕、其他頁面照樣全部擋掉。
 import fs from "node:fs";
 import path from "node:path";
-import { openLegacyFrame, setDateField, waitForStable } from "./legacy.mjs";
+import { addMonths, openLegacyFrame, setDateField, taipeiToday, waitForStable } from "./legacy.mjs";
 import { redactText, stripUrl } from "./redact.mjs";
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -28,6 +28,20 @@ export const REPORT_POST_RULES = [
 
 /** 放行的路徑上，送出內容（欄位名稱或值）像刪除、取消的一律擋下：防止誤按我的報表的「刪除」 */
 export const REPORT_DENY_BODY = /刪除|(?:^|[^A-Za-z])(?:[Dd]el|[Dd]elete|[Rr]emove|[Cc]ancel|DEL|DELETE|REMOVE)(?![a-z])/;
+
+/** 唯讀保護的 denyRules：報表頁和我的報表上，送出內容像刪除的照樣擋（其他工作的查詢不受影響） */
+export const REPORT_DENY_RULES = [{ path: /\/TLW\/(PayBankReport|PayReport|ReportQueue)\b/, body: REPORT_DENY_BODY }];
+
+/** 預設期間：預計匯款日期上個月 1 日～本月 5 日；入帳年月 3 個月前～2 個月後 */
+export function defaultRanges(today = taipeiToday()) {
+  const lastMonth = addMonths({ ...today, d: 1 }, -1);
+  return {
+    bankFrom: lastMonth,
+    bankTo: { ...today, d: 5 },
+    ymFrom: addMonths({ ...today, d: 1 }, -3),
+    ymTo: addMonths({ ...today, d: 1 }, 2),
+  };
+}
 
 /** 只有允許的報表頁可以按列印；這是 clickButton 不准按列印的唯一例外 */
 export async function clickPrintButton(frame, action) {

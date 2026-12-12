@@ -1,14 +1,16 @@
 #!/usr/bin/env node
 // 第 4 步：每日異常檢查。
 //
-// 流程：登入特力（唯讀）抓訂單狀態查詢 → 讀 ERP 的 Hola 訂單 → 回填新訂單的 PO 號 →
-//       判斷異常（A 已出貨未驗收、C 已驗收未開票、D ERP 沒有、F 特力已取消）→
+// 流程：登入特力（唯讀）抓訂單狀態查詢＋下載應付帳款對帳單 → 讀 ERP 的 Hola 訂單 → 回填新訂單的 PO 號 →
+//       判斷異常（A 已出貨未驗收、C 已驗收未開票、D ERP 沒有、E 到貨率扣款、F 特力已取消）→
 //       寫入 testrite_alerts（同一個異常只記一筆）→ 只有新的異常、或到了 7 天提醒時間的才推 Telegram。
-// E（到貨率扣款）要下載報表，等第 5 步的報表下載做好再接上；B（交期快到）特力表格沒有交期，先不做。
+// 應付帳款對帳單下載失敗時，其他檢查照做，E 這次不判斷（不會誤解除），Telegram 附一行警告。
+// B（交期快到）特力表格沒有交期，先不做。
 //
 // 用法：
 //   npm run daily-check                試跑以外都會寫 ERP、推 Telegram
 //   npm run daily-check -- --dry-run   試跑：只印結果和要推播的訊息，不寫 ERP、不推播
+//   npm run daily-check -- --skip-e    不下載應付帳款對帳單（E 這次不判斷）
 import fs from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
@@ -16,14 +18,20 @@ import { pathToFileURL } from "node:url";
 import { BOT_DIR, getErpConfig, getTelegramConfig, getTestriteConfig, loadEnvFile } from "./lib/env.mjs";
 import { withTestriteSession } from "./lib/session.mjs";
 import { PO_STATUS_POST_RULE, fetchPoStatus } from "./lib/po-status.mjs";
+import { REPORT_DENY_RULES, REPORT_POST_RULES, defaultRanges, generateReport, payReportConditions } from "./lib/report.mjs";
+import { readWorkbook } from "./lib/xls.mjs";
+import { parsePayReport } from "./lib/pay-report.mjs";
 import { isoDate, taipeiToday } from "./lib/legacy.mjs";
 import { redactText } from "./lib/redact.mjs";
 import { applyAlertPlan, createErpClient, loadAlerts, loadHolaOrders, markNotified, saveOrderPo } from "./lib/erp.mjs";
 import { createTelegram } from "./lib/telegram.mjs";
 import {
   DEFAULTS,
+  KIND,
   KIND_ORDER,
+  NOTIFY_ONCE_KINDS,
   evaluate,
+  evaluatePenalties,
   formatAlertLine,
   formatTelegram,
   planAlerts,
@@ -42,7 +50,8 @@ const BACKFILL_REASON = {
 /**
  * 每日檢查本體（不含登入和設定檔，方便測試）。
  * @param {object} p
- * @param {() => Promise<object>} p.fetchTestrite  回傳 fetchPoStatus 的結果
+ * @param {() => Promise<object>} p.fetchTestrite  回傳 fetchPoStatus 的結果，另加 payReport：
+ *   { penalties, notes, from, to }（應付帳款對帳單解析結果）、{ error }（下載失敗）或沒有（--skip-e）
  * @param {object} p.erp        createErpClient 的結果
  * @param {object|null} p.telegram  createTelegram 的結果；null 代表沒設定 Telegram
  * @param {boolean} p.dryRun    試跑：不寫 ERP、不推播
@@ -69,6 +78,21 @@ export async function runDailyCheck({ fetchTestrite, erp, telegram, dryRun = fal
   }
 
   const { findings, evaluatedKinds, notes } = evaluate({ rows: testrite.rows, orders, today, options: opt });
+
+  // E：到貨率扣款。報表下載失敗就不判斷（evaluatedKinds 不含 E，舊的 E 不會被自動解除）
+  const warnings = [];
+  const pay = testrite.payReport;
+  let penalty = { status: "skipped" };
+  if (pay?.error) {
+    penalty = { status: "failed", error: pay.error, details: pay.details };
+    warnings.push(`今天沒檢查到貨率扣款：應付帳款對帳單下載失敗（${pay.error}）`);
+  } else if (pay) {
+    const e = evaluatePenalties(pay.penalties);
+    findings.push(...e.findings);
+    evaluatedKinds.push(KIND.E);
+    notes.push(...e.notes, ...(pay.notes || []).map((n) => `應付帳款對帳單：${n}`));
+    penalty = { status: "ok", from: pay.from, to: pay.to, count: e.findings.length };
+  }
   const manualSince = new Date(now.getTime() - opt.continuityDays * 86_400_000).toISOString();
   const alerts = await loadAlerts(erp, { manualSince });
   const plan = planAlerts({ findings, evaluatedKinds, alerts, now, options: opt });
@@ -76,7 +100,9 @@ export async function runDailyCheck({ fetchTestrite, erp, telegram, dryRun = fal
   let newIds = new Map();
   if (!dryRun) newIds = await applyAlertPlan(erp, plan, { now });
 
-  const text = formatTelegram(plan.notify, { today, waitingCount: plan.waiting.length });
+  // 不再提醒的 E 不算在「到提醒時間會再列出」裡
+  const waitingCount = plan.waiting.filter((w) => !NOTIFY_ONCE_KINDS.has(w.finding.kind)).length;
+  const text = formatTelegram(plan.notify, { today, waitingCount, warnings });
   let telegramResult;
   if (!text) telegramResult = { status: "none" };
   else if (dryRun) telegramResult = { status: "dry_run", text };
@@ -112,6 +138,7 @@ export async function runDailyCheck({ fetchTestrite, erp, telegram, dryRun = fal
         .filter((s) => !s.order.deleted_at)
         .map((s) => ({ order_number: s.order.order_number, reason: s.reason, pos: s.pos })),
     },
+    penalty,
     findings,
     plan: {
       inserted: plan.inserts.length,
@@ -133,6 +160,12 @@ export function formatReport(report, { user } = {}) {
   const t = report.testrite;
   out.push(`特力：下單日期 ${t.from} ～ ${t.to}，未取消 ${t.active} 筆、已取消 ${t.cancelled} 筆，共 ${t.pos} 張 PO`);
   out.push(`ERP：Hola 訂單 ${report.erp.orders} 張（有 PO 號 ${report.erp.withPo} 張）`);
+  const pen = report.penalty || { status: "skipped" };
+  if (pen.status === "ok") out.push(`應付帳款對帳單：入帳年月 ${pen.from} ～ ${pen.to}，到貨率扣款 ${pen.count} 筆`);
+  else if (pen.status === "failed") {
+    out.push(`應付帳款對帳單：❌ 下載失敗，E 到貨率扣款這次不判斷：${redactText(pen.error, { user })}`);
+    if (pen.details) out.push(...pen.details.split("\n").map((l) => `  ${redactText(l, { user })}`));
+  } else out.push("應付帳款對帳單：這次沒下載（--skip-e），E 到貨率扣款不判斷");
   if (report.erp.backfilled.length) {
     out.push(`PO 號回填：${report.erp.backfilled.map((b) => `${b.order_number} → ${b.po}`).join("、")}${report.dryRun ? "（試跑，沒有寫入）" : ""}`);
   }
@@ -143,7 +176,9 @@ export function formatReport(report, { user } = {}) {
 
   const state = new Map();
   for (const n of report.plan.notify) state.set(`${n.kind}|${n.external_ref}`, n.reminder ? "提醒" : "新");
-  for (const w of report.plan.waiting) state.set(`${w.kind}|${w.external_ref}`, "已通知過，等 7 天提醒");
+  for (const w of report.plan.waiting) {
+    state.set(`${w.kind}|${w.external_ref}`, NOTIFY_ONCE_KINDS.has(w.kind) ? "已通知過（只通知一次）" : "已通知過，等 7 天提醒");
+  }
   for (const s of report.plan.suppressed) state.set(`${s.kind}|${s.external_ref}`, "已標記處理，不通知");
 
   out.push(`== 異常 ${report.findings.length} 筆 ==`);
@@ -172,12 +207,20 @@ export function formatReport(report, { user } = {}) {
     for (const n of notes) out.push(`- ${redactText(n, { user })}`);
     out.push("");
   }
-  out.push(`尚未納入：E 到貨率扣款（第 5 步報表下載後接上）、B 交期快到（特力表格沒有交期，先不做）`);
+  out.push("尚未納入：B 交期快到（特力表格沒有交期，先不做）");
   return out.join("\n");
 }
 
+/** 進度訊息印到 stderr（結果在 stdout），前面加台北時間 */
+function progress(message) {
+  const time = new Date().toLocaleTimeString("zh-TW", { timeZone: "Asia/Taipei", hour12: false });
+  console.error(`[${time}] ${message}`);
+}
+
 async function main() {
-  const { values } = parseArgs({ options: { "dry-run": { type: "boolean", default: false } } });
+  const { values } = parseArgs({
+    options: { "dry-run": { type: "boolean", default: false }, "skip-e": { type: "boolean", default: false } },
+  });
   const dryRun = values["dry-run"];
 
   // 先檢查設定，避免登入特力後才發現 ERP 或 Telegram 沒設定
@@ -188,22 +231,53 @@ async function main() {
   const telegram = telegramConfig ? createTelegram(telegramConfig) : null;
   if (!telegram) console.warn("⚠️ .env 沒有設定 TELEGRAM_BOT_TOKEN／TELEGRAM_CHAT_ID，這次不會推播");
 
+  const outDir = process.env.TESTRITE_OUTPUT_DIR || path.join(BOT_DIR, "output");
+  const stamp = new Date().toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15);
   let guardInfo = { violations: [], allowed: new Map() };
-  const fetchTestrite = () =>
-    withTestriteSession(
+
+  /** 應付帳款對帳單（E 用）：失敗只回傳 error，不影響其他檢查 */
+  async function fetchPayReport(page) {
+    const { ymFrom, ymTo } = defaultRanges();
+    const ym = (v) => `${v.y}/${String(v.m).padStart(2, "0")}`;
+    progress(`下載應付帳款對帳單（入帳年月 ${ym(ymFrom)} ～ ${ym(ymTo)}）`);
+    try {
+      const reportsDir = path.join(outDir, "reports");
+      fs.mkdirSync(reportsDir, { recursive: true, mode: 0o700 });
+      const saved = await generateReport(page, config, "PayReport.action", payReportConditions(ymFrom, ymTo), {
+        outDir: reportsDir,
+        baseName: `pay-${stamp}`,
+        progress: (m) => progress(`應付帳款對帳單：${m}`),
+      });
+      const parsed = parsePayReport(readWorkbook(saved.file));
+      return { ...parsed, from: ym(ymFrom), to: ym(ymTo) };
+    } catch (error) {
+      progress("應付帳款對帳單下載失敗，E 這次不判斷");
+      return { error: redactText(error.message.split("\n")[0], { user: config.user }), details: error.details || null };
+    }
+  }
+
+  const fetchTestrite = () => {
+    progress("登入特力後台");
+    return withTestriteSession(
       config,
       async ({ page, guard }) => {
         guardInfo = guard;
+        let poStatus;
         try {
-          return await fetchPoStatus(page, config, { months: DEFAULTS.months });
+          progress("查訂單狀態");
+          poStatus = await fetchPoStatus(page, config, { months: DEFAULTS.months });
         } catch (error) {
           const blocked = guard.violations.length ? `唯讀保護擋下：${guard.violations.join("、")}` : "唯讀保護：沒有擋下任何請求";
           error.details = [error.details, blocked].filter(Boolean).join("\n");
           throw error;
         }
+        const payReport = values["skip-e"] ? undefined : await fetchPayReport(page);
+        progress("讀 ERP、判斷異常");
+        return { ...poStatus, payReport };
       },
-      { allowPosts: [PO_STATUS_POST_RULE] },
+      { allowPosts: [PO_STATUS_POST_RULE, ...REPORT_POST_RULES], denyRules: REPORT_DENY_RULES },
     );
+  };
 
   let report;
   try {
@@ -214,15 +288,14 @@ async function main() {
     throw error;
   }
 
-  const dir = process.env.TESTRITE_OUTPUT_DIR || path.join(BOT_DIR, "output");
-  fs.mkdirSync(dir, { recursive: true });
-  const stamp = new Date().toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15);
-  const file = path.join(dir, `daily-check-${stamp}.json`);
+  fs.mkdirSync(outDir, { recursive: true });
+  const file = path.join(outDir, `daily-check-${stamp}.json`);
   fs.writeFileSync(file, `${JSON.stringify({ generated_at: new Date().toISOString(), ...report }, null, 2)}\n`, { mode: 0o600 });
 
   console.log(formatReport(report, { user: config.user }));
   const violations = guardInfo.violations;
   console.log(`唯讀保護：${violations.length ? `⚠️ 擋下 ${violations.length} 個請求：${violations.join("、")}` : "沒有擋下任何請求 ✅"}`);
+  for (const [request] of guardInfo.allowed) console.log(`放行的請求：${request}`);
   console.log(`完整結果（只存在這台主機）：${path.relative(process.cwd(), file) || file}`);
   if (violations.length) process.exitCode = 2;
   else if (report.telegram.status === "failed") process.exitCode = 1;

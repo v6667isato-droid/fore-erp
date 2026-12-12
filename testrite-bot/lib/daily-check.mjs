@@ -1,6 +1,7 @@
 // 第 4 步：每日異常檢查的判斷邏輯（純函式，不碰網路，方便測試）。
 //
-// 輸入：特力「訂單狀態查詢」的資料列（fetchPoStatus 的 rows）＋ ERP 的 Hola 訂單。
+// 輸入：特力「訂單狀態查詢」的資料列（fetchPoStatus 的 rows）＋ ERP 的 Hola 訂單；
+//       E 另外用「應付帳款對帳單」解析出的到貨率扣款（parsePayReport 的 penalties）。
 // 輸出：異常清單（findings），再和 testrite_alerts 現有紀錄比對，決定要新增、更新、自動解除、通知哪些。
 //
 // 異常種類（testrite_alerts.kind）：
@@ -8,25 +9,31 @@
 //   C received_no_invoice     特力驗收超過 3 天，發票欄位空白
 //   D missing_in_erp          特力上有（未取消）的 PO，ERP 找不到（或只有已刪除的訂單）
 //   F cancelled_in_production 特力已取消，ERP 訂單還沒出貨（仍在繪圖／排程／生產／完工待出貨）
-//   E delivery_penalty        到貨率扣款：要下載「應付帳款對帳單」報表，等第 5 步的報表下載做好再接上
+//   E delivery_penalty        應付帳款對帳單出現「未達交貨率扣款」：只在第一次出現時通知（扣款已經發生，不會自己消失），
+//                             之後在 ERP「待處理異常」看；離開報表的入帳年月範圍後自動解除
 //   B due_not_shipped         交期快到：特力表格沒有預計交貨日，先不做（TODO）
 
 export const KIND = {
   A: "shipped_not_received",
   C: "received_no_invoice",
   D: "missing_in_erp",
+  E: "delivery_penalty",
   F: "cancelled_in_production",
 };
 
 /** Telegram 訊息裡的順序：最重要的放前面 */
-export const KIND_ORDER = [KIND.A, KIND.F, KIND.D, KIND.C];
+export const KIND_ORDER = [KIND.A, KIND.E, KIND.F, KIND.D, KIND.C];
 
 export const KIND_LABEL = {
   [KIND.A]: "已出貨未驗收",
   [KIND.C]: "已驗收未開票",
   [KIND.D]: "ERP 沒有這張訂單",
+  [KIND.E]: "到貨率扣款",
   [KIND.F]: "特力已取消",
 };
+
+/** 只通知一次、不做 7 天提醒的種類 */
+export const NOTIFY_ONCE_KINDS = new Set([KIND.E]);
 
 export const DEFAULTS = {
   months: 8, // 下單日期查過去 8 個月
@@ -269,6 +276,48 @@ export function evaluate({ rows, orders, today, options = {} }) {
   return { findings: unique, evaluatedKinds: [KIND.A, KIND.C, KIND.D, KIND.F], notes };
 }
 
+const fmtAmount = (n) => n.toLocaleString("en-US");
+const ymSlash = (ym) => (ym ? ym.replace("-", "/") : "？");
+
+/**
+ * E：應付帳款對帳單裡的到貨率扣款。金額是正的（扣款後又退回）不通知，記在 notes，月對帳時處理。
+ * @param {Array} penalties  parsePayReport 的 penalties
+ * @returns {{ findings: Array, notes: string[] }}
+ */
+export function evaluatePenalties(penalties) {
+  const findings = [];
+  const notes = [];
+  for (const p of penalties) {
+    const name = p.refFull || (p.description || "").slice(0, 30);
+    if (p.amount >= 0) {
+      notes.push(`到貨率扣款退回：${name} ${fmtAmount(p.amount)}（入帳 ${ymSlash(p.ym)}），月對帳時處理`);
+      continue;
+    }
+    const total = p.amount + (p.tax ?? 0);
+    findings.push({
+      kind: KIND.E,
+      external_ref: p.key,
+      order_id: null,
+      message:
+        `${name} ${fmtAmount(total)}${p.tax !== null ? "（含稅）" : ""}，入帳 ${ymSlash(p.ym)}，` +
+        `${p.expected_remit_date ? `${shortDate(p.expected_remit_date)} 匯款時扣` : "預計匯款日未定"}` +
+        ` → 到「每週到貨率暨延誤交貨扣款明細表」看是哪張 PO，8 週內的訂單可申請不扣款`,
+      detail: {
+        ref: p.refFull,
+        doc_no: p.doc_no,
+        doc_date: p.doc_date,
+        description: p.description,
+        amount: p.amount,
+        tax: p.tax,
+        ym: p.ym,
+        expected_remit_date: p.expected_remit_date,
+      },
+      sortKey: p.doc_date ? -Date.parse(p.doc_date) : 0,
+    });
+  }
+  return { findings, notes };
+}
+
 const daysAgoIso = (now, days) => new Date(now.getTime() - days * MS_PER_DAY).toISOString();
 
 /**
@@ -279,8 +328,8 @@ const daysAgoIso = (now, days) => new Date(now.getTime() - days * MS_PER_DAY).to
  * @param {Date} p.now
  * @returns {{ inserts, touches, resolves, notify, suppressed, waiting }}
  *   inserts：新異常；touches：仍存在的異常（更新 last_seen 等）；resolves：已消失、自動解除；
- *   notify：這次要通知的（新的＋到了提醒時間的）；suppressed：手動標記已處理、異常仍在，不通知；
- *   waiting：之前通知過、還沒到提醒時間
+ *   notify：這次要通知的（新的＋到了提醒時間的；E 只通知一次）；suppressed：手動標記已處理、異常仍在，不通知；
+ *   waiting：之前通知過、還沒到提醒時間（或不再提醒的 E）
  */
 export function planAlerts({ findings, evaluatedKinds, alerts, now = new Date(), options = {} }) {
   const opt = { ...DEFAULTS, ...options };
@@ -312,7 +361,8 @@ export function planAlerts({ findings, evaluatedKinds, alerts, now = new Date(),
     const existing = open.get(k);
     if (existing) {
       touches.push({ id: existing.id, patch: fields });
-      if (!existing.last_notified || existing.last_notified <= remindBefore) {
+      const remind = !NOTIFY_ONCE_KINDS.has(existing.kind) && existing.last_notified <= remindBefore;
+      if (!existing.last_notified || remind) {
         notify.push({ finding: f, alertId: existing.id, reminder: Boolean(existing.last_notified), firstSeen: existing.first_seen });
       } else {
         waiting.push({ finding: f, alertId: existing.id });
@@ -348,17 +398,19 @@ export function formatAlertLine({ finding, reminder, firstSeen }, { today } = {}
 }
 
 /**
- * 組 Telegram 訊息。沒有要通知的就回傳 null（正常就不推播）。
+ * 組 Telegram 訊息。沒有要通知的、也沒有警告就回傳 null（正常就不推播）。
  * waitingCount：之前通知過、還沒解決、這次不重複列出的筆數。
+ * warnings：這次有部分沒檢查到（例如應付帳款對帳單下載失敗），放在最後。
  */
-export function formatTelegram(notify, { today, waitingCount = 0 } = {}) {
-  if (!notify.length) return null;
+export function formatTelegram(notify, { today, waitingCount = 0, warnings = [] } = {}) {
+  if (!notify.length && !warnings.length) return null;
   const rank = (f) => KIND_ORDER.indexOf(f.kind);
   const sorted = [...notify].sort(
     (a, b) => rank(a.finding) - rank(b.finding) || (a.finding.sortKey ?? 0) - (b.finding.sortKey ?? 0) ||
       a.finding.external_ref.localeCompare(b.finding.external_ref),
   );
   const lines = [TELEGRAM_TITLE, ...sorted.map((n) => formatAlertLine(n, { today }))];
-  if (waitingCount) lines.push(`（另有 ${waitingCount} 筆之前通知過、還沒解決，到提醒時間會再列出）`);
+  if (waitingCount && notify.length) lines.push(`（另有 ${waitingCount} 筆之前通知過、還沒解決，到提醒時間會再列出）`);
+  lines.push(...warnings.map((w) => `⚠️ ${w}`));
   return lines.join("\n");
 }

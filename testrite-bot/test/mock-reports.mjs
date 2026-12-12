@@ -1,10 +1,24 @@
 // 測試用：模擬站的報表頁（銀行電匯對帳單、應付帳款對帳單、我的報表）和下載的 Excel 檔。
-// Excel 內容依規格附的測試資料（8/3、10/1、12/1 三筆匯款）組出來；版面是猜的，真的版面以實際下載為準。
+// Excel 照 2026/12/12 實際下載的版面組出來（數字用規格附的測試資料；廠商、帳號、發票號碼是假的）。
 import XLSX from "xlsx";
 
-const taxed = (untaxed) => untaxed + Math.round(untaxed * 0.05);
+// ---- 格子：實際檔案的日期、金額都是數字格子加格式 ----
+const serial = (ymd) => {
+  const [y, m, d] = ymd.split("/").map(Number);
+  return (Date.UTC(y, m - 1, d) - Date.UTC(1899, 11, 30)) / 864e5;
+};
+const date = (ymd) => ({ t: "n", v: serial(ymd), z: "yyyy/mm/dd" });
+const num = (n) => ({ t: "n", v: n, z: "#,##0" });
+const money = (n) => ({ t: "n", v: n, z: '"$"#,##0' });
+const TIME = { t: "n", v: 0.3733, z: "hh:mm:ss" };
+/** { A: …, C: … } → 一列（沒寫的欄位留空） */
+const row = (cells) => {
+  const out = [];
+  for (const [col, value] of Object.entries(cells)) out[XLSX.utils.decode_col(col)] = value;
+  return out;
+};
 
-/** 規格測試資料的三筆匯款（貨款含稅金額、扣款行） */
+/** 規格測試資料的三筆匯款（貨款含稅金額、代扣行；代扣說明照實際檔案的寫法） */
 export const BANK_FIXTURE = [
   {
     remitDate: "2026/08/03",
@@ -13,51 +27,100 @@ export const BANK_FIXTURE = [
       ["1053334524", 50_000], ["1053334525", 50_000], ["1053334526", 50_000], ["1053334527", 48_586],
     ],
     fees: [
-      ["202601平台交易費(含設定費3,150)", -3_473],
-      ["202606平台交易費", -323],
-      ["202605平台交易費", -323],
+      ["20260101平台交易費", -3_473],
+      ["20260601平台交易費", -323],
+      ["20260501平台交易費", -323],
       ["20251201平台交易費", -5_207],
-      ["202511平台設定費", -263],
-      ["202603平台交易費", -449],
+      ["20251101平台交易費", -263],
+      ["20260301平台交易費", -449],
     ],
   },
-  { remitDate: "2026/10/01", goods: [["1053334574", 21_540]], fees: [["202607平台交易費", -449], ["202608平台交易費", -1_184]] },
+  { remitDate: "2026/10/01", goods: [["1053334574", 21_540]], fees: [["20260701平台交易費", -449], ["20260801平台交易費", -1_184]] },
   {
     remitDate: "2026/12/01",
     goods: [["1053334678", 21_540], ["1053334597", 29_941]],
-    fees: [["202609平台交易費", -898], ["202610平台交易費", -449]],
+    fees: [["20260901平台交易費", -898], ["20261001平台交易費", -449]],
   },
 ];
 
-/** 銀行電匯對帳單的工作表（每筆匯款：匯款日期列、表頭、明細、總計） */
+const VENDOR = "廠商：0000000000 測試廠商";
+
+/** 銀行電匯對帳單：每筆匯款一段（抬頭有日期、時間數字格子 → 表頭 → 明細 → 總計金額 → 備註） */
 export function bankRows(fixture = BANK_FIXTURE) {
-  const rows = [["特力集團 銀行電匯對帳單"], ["廠商：TLW000000 測試木工", "", "預計匯款日期：2026/08/01 ~ 2026/12/05"], []];
+  const rows = [[]];
   for (const m of fixture) {
-    rows.push([`匯款日期：${m.remitDate}`]);
-    rows.push(["店別", "發票日期", "發票號碼", "訂單編號", "驗收日期", "未稅金額", "稅額", "含稅金額", "摘要"]);
+    rows.push(row({ C: "銀行電匯對帳單" }));
+    rows.push(row({ H: "日期：", I: date("2026/12/12") }));
+    rows.push(row({ C: VENDOR, H: "時間：", I: TIME }));
+    rows.push(row({ E: `匯款日期：${m.remitDate}`, H: "頁次：", I: "第 1 頁 共 1 頁" }));
+    rows.push(row({ B: "廠商挑選：全部", E: "更新日期：2026/07/31" }));
+    rows.push(row({ B: "挑選預計匯款日期：2026/08/01至2026/12/05", E: "帳號：0000000000" }));
+    rows.push(row({ A: "項次", B: "進退貨店別", C: "發票/折讓號", D: "發票/折讓日期", E: "訂貨單/合營對帳單/退貨單/折扣名稱", F: "驗收日期", G: "金額", H: "電子憑證", I: "入帳年月" }));
+    let i = 0;
     for (const [po, amount] of m.goods) {
-      const untaxed = Math.round(amount / 1.05);
-      rows.push(["HOLA嘉義店", "2026/05/02", `AB${po.slice(-8)}`, po, "2026/04/30", untaxed, amount - untaxed, amount, "貨款"]);
+      rows.push(row({ A: num(++i), B: "1B23 HOLA嘉義店", C: `AB${po.slice(-8)}`, D: date("2026/05/02"), E: `PO#${po}`, F: date("2026/04/30"), G: num(amount), H: "Y", I: "2026/05" }));
     }
-    for (const [desc, amount] of m.fees) rows.push(["", "", "", "", "", "", "", amount, desc]);
+    for (const [desc, amount] of m.fees) rows.push(row({ A: num(++i), E: desc, G: num(amount), I: `${desc.slice(0, 4)}/${desc.slice(4, 6)}` }));
     const total = [...m.goods, ...m.fees].reduce((s, [, a]) => s + a, 0);
-    rows.push(["總計", "", "", "", "", "", "", total, ""]);
-    rows.push([]);
+    rows.push(row({ D: "總計金額：", H: money(total) }));
+    rows.push(row({ A: "備註：", B: "應付帳款對帳單不包含平台費用代扣，平台費用請至平台交易費明細表查詢， 實際付款金額請以銀行電匯對帳單為主" }));
+    rows.push(row({ B: "，如有平台費用代扣疑問請聯絡特力零售B2B平台客服專線" }));
   }
   return rows;
 }
 
-/** 應付帳款對帳單：一筆到貨率扣款（含營業稅），其他是貨款 */
-export function payRows() {
-  return [
-    ["應付帳款對帳單"],
-    ["入帳年月：202610"],
-    ["類別", "單號", "說明", "金額"],
-    ["貨款", "AB12345678", "PO 1053334924 貨款", taxed(20_514)],
-    ["扣款", "202638W", "未達交貨率扣款 PO 1105679726", -13_223],
-    ["扣款", "", "營業稅(扣款)", -661],
-    ["合計", "", "", taxed(20_514) - 13_223 - 661],
-  ];
+/** 應付帳款對帳單的入帳年月段落：空白月份、貨款月份、有到貨率扣款的月份 */
+export const PAY_FIXTURE = [
+  { ym: "2026/06", empty: true },
+  {
+    ym: "2026/07",
+    remit: "2026/11/30",
+    lines: [
+      ["1B21 HOLA桃園南崁店", "AB00000103", "2026/07/10", "PO#1053334678", "2026/06/10", 21_540],
+      ["1B30 HOLA台中大墩店", "AB00000104", "2026/07/10", "PO#1053334597", "2026/06/29", 29_941],
+    ],
+  },
+  {
+    ym: "2026/10",
+    remit: "2027/02/28",
+    lines: [
+      ["1B03 HOLA台北內湖店", "AB00000152", "2026/10/21", "PO#1053334699", "2026/09/17", 29_941],
+      ["1B08 HOLA高雄左營店", "AB00000153", "2026/10/21", "PO#1300982209", "2026/10/06", 29_941],
+      ["", "GS00000001", "2026/11/01", "202638W P02 未達交貨率扣款", "", -13_223],
+      ["", "GS00000001", "2026/11/01", "營業稅(扣款)", "", -661],
+    ],
+  },
+  { ym: "2026/11", empty: true },
+];
+
+/** 應付帳款對帳單：每個入帳年月一段（抬頭 → 挑選入帳年月 → 兩列表頭 → 明細 → 預計匯款日期／總計金額 → 備註） */
+export function payRows(fixture = PAY_FIXTURE) {
+  const rows = [[]];
+  for (const b of fixture) {
+    rows.push(row({ D: "應付帳款對帳單" }));
+    rows.push(row({ J: "日期：", K: date("2026/12/12") }));
+    rows.push(row({ C: "廠商挑選：全部", D: VENDOR, J: "時間：", K: TIME }));
+    rows.push(row({ D: `入帳年月：${b.ym}月`, J: "頁次：", K: "第 1 頁 共 1 頁" }));
+    rows.push(row({ D: b.empty ? "帳號：" : "帳號：0000000000" }));
+    rows.push(row({ A: "挑選入帳年月：2026/06月至2027/02" }));
+    rows.push(row({ A: "項次", B: "進退貨店別", C: "發票/折讓店別", D: "發票/折讓號碼", E: "發票/折讓日期", F: "訂貨單/合營對帳單/", H: "驗收日期", I: "付款條件", J: "金額", K: "電子憑證" }));
+    rows.push(row({ F: "退貨單/折扣名稱" }));
+    if (b.empty) {
+      rows.push(row({ A: num(1) }));
+      rows.push(row({ B: "預計匯款日期：", G: "總計金額：" }));
+    } else {
+      b.lines.forEach(([store, doc, docDate, desc, receipt, amount], i) => {
+        rows.push(row({
+          A: num(i + 1), ...(store ? { B: store, C: store } : {}), D: doc, E: date(docDate), F: desc,
+          ...(receipt ? { H: date(receipt), I: "月結120天" } : {}), J: num(amount), K: "Y",
+        }));
+      });
+      rows.push(row({ B: "預計匯款日期：", C: date(b.remit), G: "總計金額：", K: money(b.lines.reduce((s, l) => s + l[5], 0)) }));
+    }
+    rows.push(row({ A: "備註: 1. 已有特別付款約定(例如:保留貨款)者，不適用上述預計匯款日期及金額。" }));
+    if (b.empty) rows.push(row({ A: "您查詢之本月份之應付帳款為0,請往下一個月份查詢" }));
+  }
+  return rows;
 }
 
 export function workbookBuffer(rows, bookType) {

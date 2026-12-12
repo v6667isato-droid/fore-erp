@@ -10,6 +10,7 @@ import {
   KIND,
   describeItems,
   evaluate,
+  evaluatePenalties,
   extractPoNumbers,
   formatTelegram,
   planAlerts,
@@ -203,6 +204,57 @@ test("異常紀錄：新增、等提醒、7 天提醒、手動已處理、自動
   assert.deepEqual(Object.keys(plan.touches.find((t) => t.id === "a4").patch), ["last_seen"]);
 });
 
+const penalty = (overrides = {}) => ({
+  key: "GS00000001:202638W P02",
+  ref: "202638W",
+  refFull: "202638W P02",
+  hasRef: true,
+  doc_no: "GS00000001",
+  doc_date: "2026-11-01",
+  description: "202638W P02 未達交貨率扣款",
+  amount: -13_223,
+  tax: -661,
+  po: null,
+  ym: "2026-10",
+  expected_remit_date: "2027-02-28",
+  row: 74,
+  ...overrides,
+});
+
+test("E 到貨率扣款：含稅金額、入帳年月、哪天匯款時扣；退回的不通知", () => {
+  const { findings, notes } = evaluatePenalties([penalty(), penalty({ key: "GS2:202640W P01", refFull: "202640W P01", amount: 13_223, tax: 661 })]);
+  assert.equal(findings.length, 1);
+  assert.deepEqual([findings[0].kind, findings[0].external_ref, findings[0].order_id], [KIND.E, "GS00000001:202638W P02", null]);
+  assert.equal(
+    findings[0].message,
+    "202638W P02 -13,884（含稅），入帳 2026/10，2/28 匯款時扣 → 到「每週到貨率暨延誤交貨扣款明細表」看是哪張 PO，8 週內的訂單可申請不扣款",
+  );
+  assert.equal(findings[0].detail.doc_no, "GS00000001");
+  assert.deepEqual(notes, ["到貨率扣款退回：202640W P01 13,223（入帳 2026/10），月對帳時處理"]);
+});
+
+test("E 只通知一次：通知過的就算過了 7 天也不提醒", () => {
+  const now = new Date("2026-12-20T00:00:00Z");
+  const [finding] = evaluatePenalties([penalty()]).findings;
+  const alerts = [{ id: "e1", kind: KIND.E, external_ref: finding.external_ref, first_seen: "2026-12-01T00:00:00Z", last_seen: "2026-12-19T00:00:00Z", last_notified: "2026-12-01T00:00:00Z", resolved_at: null }];
+  const plan = planAlerts({ findings: [finding], evaluatedKinds: [KIND.E], alerts, now });
+  assert.deepEqual(plan.notify, []);
+  assert.deepEqual(plan.waiting.map((w) => w.alertId), ["e1"]);
+  // 沒通知成功過（推播失敗）的還是要通知
+  const retry = planAlerts({ findings: [finding], evaluatedKinds: [KIND.E], alerts: [{ ...alerts[0], last_notified: null }], now });
+  assert.deepEqual(retry.notify.map((n) => n.alertId), ["e1"]);
+});
+
+test("Telegram 訊息：只有警告也要送；到貨率扣款排在已出貨未驗收後面", () => {
+  assert.equal(
+    formatTelegram([], { today: TODAY, waitingCount: 3, warnings: ["今天沒檢查到貨率扣款：應付帳款對帳單下載失敗（逾時）"] }),
+    "⚠️ 特力每日檢查\n⚠️ 今天沒檢查到貨率扣款：應付帳款對帳單下載失敗（逾時）",
+  );
+  const n = (kind, ref, message) => ({ finding: { kind, external_ref: ref, message, sortKey: 0 }, reminder: false });
+  const text = formatTelegram([n(KIND.F, "1", "f"), n(KIND.E, "2", "e"), n(KIND.A, "3", "a")], { today: TODAY });
+  assert.deepEqual(text.split("\n").slice(1), ["【已出貨未驗收】a", "【到貨率扣款】e", "【特力已取消】f"]);
+});
+
 test("Telegram 訊息：沒有就不推播；照重要性排序；提醒和未列出的筆數", () => {
   assert.equal(formatTelegram([], { today: TODAY }), null);
   const n = (kind, ref, message, extra = {}) => ({ finding: { kind, external_ref: ref, message, sortKey: 0 }, reminder: false, ...extra });
@@ -367,7 +419,7 @@ async function withEnv(erpOptions, fn) {
 }
 
 test("每日檢查（模擬站＋模擬 ERP）：試跑不寫入、正式跑通知一次、隔天不重複", { skip, timeout: 300_000 }, async () => {
-  await withEnv({ tables: erpTables() }, async ({ run, erp, tmp }) => {
+  await withEnv({ tables: erpTables() }, async ({ run, erp, tmp, site }) => {
     // 1. 試跑：不寫 ERP、不推播，但印出會送的內容
     const dry = await run(["--dry-run"]);
     assert.equal(dry.status, 0, `${dry.stderr}\n${dry.stdout}`);
@@ -391,7 +443,9 @@ test("每日檢查（模擬站＋模擬 ERP）：試跑不寫入、正式跑通�
       `${KIND.F}:1105693708`,
       `${KIND.C}:1053334924`,
       `${KIND.A}:1053334909`,
+      `${KIND.E}:GS00000001:202638W P02`,
     ].sort());
+    assert.equal(erp.db.testrite_alerts.find((a) => a.kind === KIND.E).detail.expected_remit_date, "2027-02-28");
     assert.ok(erp.db.testrite_alerts.every((a) => a.last_notified), "通知後要記下時間");
     assert.equal(erp.db.testrite_alerts.find((a) => a.kind === KIND.A).order_id, "o-A");
     assert.equal(erp.telegram.messages.length, 1);
@@ -400,12 +454,16 @@ test("每日檢查（模擬站＋模擬 ERP）：試跑不寫入、正式跑通�
     const lines = msg.text.split("\n");
     assert.equal(lines[0], "⚠️ 特力每日檢查");
     assert.match(lines[1], /^【已出貨未驗收】台中大墩店 PO 1053334909 搖椅，ERP \d+\/\d+ 出貨，已 10 天未驗收 → 聯絡店家補驗收$/);
-    assert.match(lines[2], /^【特力已取消】嘉義店 PO 1105693708（ORD-F），ERP 仍是「生產中」→ 確認是否停工$/);
+    assert.match(lines[2], /^【到貨率扣款】202638W P02 -13,884（含稅），入帳 2026\/10，2\/28 匯款時扣 → /);
+    assert.match(lines[3], /^【特力已取消】嘉義店 PO 1105693708（ORD-F），ERP 仍是「生產中」→ 確認是否停工$/);
     assert.ok(lines.some((l) => /^【ERP 沒有這張訂單】嘉義店 PO 1105712675，.*ERP 找不到/.test(l)));
     assert.ok(lines.some((l) => /^【ERP 沒有這張訂單】台中大墩店 PO 1053334890，ERP 的 ORD-D 已刪除/.test(l)));
     assert.match(lines.at(-1), /^【已驗收未開票】台中大墩店 PO 1053334924，\d+\/\d+ 驗收 → 開發票$/);
     assert.match(first.stdout, /已送出 1 則 ✅/);
     assert.match(first.stdout, /唯讀保護：沒有擋下任何請求 ✅/);
+    assert.match(first.stdout, /應付帳款對帳單：入帳年月 \d{4}\/\d{2} ～ \d{4}\/\d{2}，到貨率扣款 1 筆/);
+    assert.match(first.stderr, /應付帳款對帳單：下載完成/);
+    assert.ok(fs.readdirSync(path.join(tmp, "output", "reports")).some((f) => /^pay-\d{8}-\d{6}\.xlsx$/.test(f)));
     const outDir = path.join(tmp, "output");
     const outFiles = fs.readdirSync(outDir).filter((f) => /^daily-check-\d{8}-\d{6}\.json$/.test(f));
     assert.equal(outFiles.length, 2, "試跑和正式跑各存一份結果");
@@ -417,7 +475,12 @@ test("每日檢查（模擬站＋模擬 ERP）：試跑不寫入、正式跑通�
     assert.equal(erp.telegram.messages.length, 1);
     assert.match(second.stdout, /不推播/);
     assert.match(second.stdout, /已通知過，等 7 天提醒/);
-    assert.equal(erp.db.testrite_alerts.length, 5, "不能重複新增");
+    assert.match(second.stdout, /已通知過（只通知一次）/);
+    assert.equal(erp.db.testrite_alerts.length, 6, "不能重複新增");
+    // 只有列印應付帳款對帳單（試跑、正式跑、再跑各一次），沒有其他寫入
+    assert.equal(site.printed.length, 3);
+    assert.ok(site.printed.every((p) => p.action === "PayReport.action"));
+    assert.deepEqual(site.deleted, []);
   });
 });
 
@@ -442,4 +505,33 @@ test("runDailyCheck：特力表格少欄位或沒資料就不判斷", async () =
     runDailyCheck({ fetchTestrite: async () => ({ rows: [], missing: [] }), erp, telegram: null }),
     /沒有任何資料/,
   );
+});
+
+test("runDailyCheck：應付帳款對帳單下載失敗時，其他照做、E 不判斷也不解除，Telegram 附警告", async () => {
+  const tables = erpTables();
+  tables.testrite_alerts = [
+    {
+      id: "e1", kind: KIND.E, external_ref: "GS00000001:202638W P02", order_id: null, message: "m", detail: {},
+      first_seen: "2026-12-01T00:00:00.000Z", last_seen: "2026-12-10T00:00:00.000Z", last_notified: "2026-12-01T00:00:00.000Z",
+      resolved_at: null, resolved_by: null, resolution: null,
+    },
+  ];
+  const mock = await startMockErp({ tables });
+  try {
+    const erp = createErpClient({ url: mock.url, key: mock.key });
+    const telegram = createTelegram({ token: mock.token, chatIds: ["555"], apiBase: mock.url });
+    const fetchTestrite = async () => ({ rows: [row("1300982209")], missing: [], payReport: { error: "等了 360 秒，「我的報表」還沒有完成的「應付帳款對帳單」" } });
+    const report = await runDailyCheck({ fetchTestrite, erp, telegram });
+    assert.equal(report.penalty.status, "failed");
+    assert.equal(report.telegram.status, "sent");
+    assert.match(mock.telegram.messages.at(-1).text, /⚠️ 今天沒檢查到貨率扣款：應付帳款對帳單下載失敗（等了 360 秒/);
+    assert.equal(mock.db.testrite_alerts.find((a) => a.id === "e1").resolved_at, null, "沒檢查到的 E 不能被自動解除");
+
+    // 下載成功、扣款已不在報表上 → 自動解除
+    const ok = await runDailyCheck({ fetchTestrite: async () => ({ rows: [row("1300982209")], missing: [], payReport: { penalties: [], notes: [], from: "2026/09", to: "2027/02" } }), erp, telegram });
+    assert.equal(ok.penalty.status, "ok");
+    assert.ok(mock.db.testrite_alerts.find((a) => a.id === "e1").resolved_at);
+  } finally {
+    await mock.close();
+  }
 });
