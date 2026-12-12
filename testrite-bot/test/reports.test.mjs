@@ -116,30 +116,53 @@ test("特力週次：網頁選項、日期換週次、往前推、扣款單號",
 });
 
 for (const bookType of ["biff8", "xlsx"]) {
-  test(`到貨率明細解析（${bookType}）：PO、週別、扣款金額`, () => {
+  test(`到貨率明細解析（${bookType}）：兩列表頭、週別看週小計、實際扣款金額`, () => {
     const parsed = parseWeeklyRate(readWorkbook(workbookBuffer(weeklyRows(), bookType)));
     assert.deepEqual(parsed.notes, []);
     assert.equal(parsed.rows.length, WEEKLY_FIXTURE.length);
+    assert.equal(parsed.header.labels[10], "預計/扣款金額");
     assert.deepEqual(
-      parsed.rows.map((x) => [x.week, x.po, x.due_date, x.receipt_date, x.penalty]),
+      parsed.rows.map((x) => [x.week, x.po, x.store, x.due_date, x.receipt_date, x.order_amount, x.rate, x.expected_penalty, x.penalty, x.status, x.penalty_date]),
       [
-        ["202638", "1105679726", "2026-09-02", "2026-10-06", 13_223],
-        ["202638", "1053334669", "2026-09-15", "2026-09-16", 0],
-        ["202640", "1053334734", "2026-09-30", "2026-10-20", 5_703],
+        ["202638", "1105679726", "1B23 HOLA嘉義店", "2026-09-23", null, 66_115, 0, 13_223, 13_223, "已扣款(FI過帳)", "2026-11-01"],
+        ["202640", "1000000040", "1B21 HOLA桃園南崁店", "2026-09-30", "2026-10-20", 28_515, 0, 5_703, 5_703, "已扣款(FI過帳)", "2026-11-15"],
+        ["202640", "1000000041", "1B21 HOLA桃園南崁店", "2026-10-01", "2026-10-02", 10_000, 50, 1_000, 1_000, "未扣款", null],
       ],
     );
   });
 }
 
-test("到貨率扣款對到 PO：同週同金額；金額不同但那週只有一張；有兩張就不猜", () => {
+test("到貨率明細：跨年的週別（週次變小就是下一年）、張數對不上寫備註", () => {
+  const fixture = [
+    [51, "1000000051", "2026/12/01", "1B23 HOLA嘉義店", "2026/12/23", "", 10_000, 0, 0, 2_000, "已扣款(FI過帳)", "2027/02/01"],
+    [2, "1000000002", "2026/12/20", "1B23 HOLA嘉義店", "2027/01/12", "", 5_000, 0, 0, 1_000, "已扣款(FI過帳)", "2027/03/01"],
+  ];
+  const rows = weeklyRows(fixture, { from: "2026年第50週2026/12/13~2026/12/19", to: "2027年第3週2027/01/17~2027/01/23" });
+  const parsed = parseWeeklyRate(readWorkbook(workbookBuffer(rows, "xlsx")));
+  assert.deepEqual(parsed.rows.map((x) => [x.week, x.po]), [["202651", "1000000051"], ["202702", "1000000002"]]);
+  // 第 51 週的張數改成 2
+  const i = rows.findIndex((r) => r[0] === "扣款PO張數：");
+  const tampered = rows.with(i, [rows[i][0], undefined, { t: "n", v: 2 }]);
+  assert.deepEqual(parseWeeklyRate(readWorkbook(workbookBuffer(tampered, "xlsx"))).notes, ["第 51 週扣款 PO 張數寫 2，讀到 1 行"]);
+});
+
+test("到貨率扣款對到 PO：同週同金額；金額不同但那週只有一張；有兩張就不猜；同金額再比扣款日期", () => {
   const rows = parseWeeklyRate(readWorkbook(workbookBuffer(weeklyRows(), "xlsx"))).rows;
-  const p = (key, ref, amount, tax = null) => ({ key, ref, refFull: ref, amount, tax, description: "未達交貨率扣款" });
-  const links = linkPenalties([p("a", "202638W", -13_223, -661), p("b", "202640W", -5_000), p("c", "202641W", -1)], rows);
-  assert.deepEqual([links.get("a").po, links.get("a").exact], ["1105679726", true]);
-  assert.deepEqual([links.get("b").po, links.get("b").exact], ["1053334734", false]);
-  assert.deepEqual([links.get("c").po, links.get("c").candidates], [null, []]);
-  const two = [...rows, { ...rows[0], po: "1999999999" }];
-  assert.deepEqual([linkPenalties([p("a", "202638W", -13_223)], two).get("a").po, linkPenalties([p("a", "202638W", -13_223)], two).get("a").candidates], [null, ["1105679726", "1999999999"]]);
+  const p = (key, ref, amount, tax = null, doc_date = null) => ({ key, ref, refFull: ref, amount, tax, doc_date, description: "未達交貨率扣款" });
+  const links = linkPenalties(
+    [p("a", "202638W", -13_223, -661), p("b", "202640W", -5_703), p("c", "202640W", -4_000), p("d", "202638W", -13_000), p("e", "202641W", -1)],
+    rows,
+  );
+  assert.deepEqual([links.get("a").po, links.get("a").exact, links.get("a").row.penalty_date], ["1105679726", true, "2026-11-01"]);
+  assert.deepEqual([links.get("b").po, links.get("b").exact], ["1000000040", true]);
+  assert.deepEqual([links.get("c").po, links.get("c").candidates], [null, ["1000000040", "1000000041"]]);
+  assert.deepEqual([links.get("d").po, links.get("d").exact], ["1105679726", false]);
+  assert.deepEqual([links.get("e").po, links.get("e").candidates], [null, []]);
+  // 同週同金額兩張：沒有折讓日期就不猜，有的話用實際扣款日期挑
+  const two = [...rows, { ...rows[0], po: "1999999999", penalty_date: "2026-11-15" }];
+  const noDate = linkPenalties([p("a", "202638W", -13_223)], two).get("a");
+  assert.deepEqual([noDate.po, noDate.candidates], [null, ["1105679726", "1999999999"]]);
+  assert.equal(linkPenalties([p("a", "202638W", -13_223, null, "2026-11-15")], two).get("a").po, "1999999999");
   assert.match(formatLinks([p("a", "202638W", -13_223, -661)], rows), /202638W -13,223：PO 1105679726$/m);
 });
 
@@ -367,6 +390,6 @@ test("報表下載（模擬站）：到貨率明細表跨年選週別（年度�
   assert.equal(action, "WeeklyRateReport.action");
   assert.deepEqual([form.startYear, form.startWeek, form.endYear, form.endWeek, form.rptFormat], ["2025", "50", "2026", "40", "xls"]);
   assert.match(stdout, /週別 2025 第50週 2025\/12\/14~2025\/12\/20 ～ 2026 第40週 2026\/10\/04~2026\/10\/10/);
-  assert.match(stdout, /週 202638｜1B23 HOLA嘉義店 PO 1105679726｜預計交貨 2026-09-02｜驗收 2026-10-06｜訂單 66,115｜驗收 66,115｜到貨率 0%｜扣款 13,223/);
+  assert.match(stdout, /週 202638｜1B23 HOLA嘉義店 PO 1105679726｜預計交貨 2026-09-23｜驗收 —｜訂單 66,115｜驗收 0｜交貨率 0%｜扣款 13,223｜已扣款\(FI過帳\) 2026-11-01/);
   assert.match(stdout, /唯讀保護：沒有擋下任何請求 ✅/);
 });

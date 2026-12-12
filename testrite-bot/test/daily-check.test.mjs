@@ -240,7 +240,7 @@ test("E 對到 PO：列出店、PO、商品，連到 ERP 訂單；對不到時�
   const [f] = evaluatePenalties([penalty()], { links, orders }).findings;
   assert.equal(f.order_id, "o-P");
   assert.equal(f.message, "202638W P02：嘉義店 PO 1105679726 搖椅 -13,884（含稅），入帳 2026/10，2/28 匯款時扣 → 8 週內的訂單可申請不扣款");
-  assert.deepEqual([f.detail.po, f.detail.po_exact], ["1105679726", true]);
+  assert.deepEqual([f.detail.po, f.detail.po_exact, f.detail.weekly.store], ["1105679726", true, "1B23 HOLA嘉義店"]);
   // ERP 沒有那張訂單
   const [g] = evaluatePenalties([penalty()], { links, orders: [] }).findings;
   assert.match(g.message, /PO 1105679726（ERP 找不到這張訂單） -13,884/);

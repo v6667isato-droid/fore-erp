@@ -132,13 +132,14 @@ export function formatPayReport(parsed) {
 
 export function formatWeekly(parsed) {
   const out = ["== 每週到貨率暨延誤交貨扣款明細表：解析結果 =="];
-  if (parsed.header) out.push(`明細表頭：${Object.values(parsed.header.labels).join(" / ")}`);
+  if (parsed.header) out.push(`明細表頭：${Object.values(parsed.header.labels).join("｜")}`);
   const withPenalty = parsed.rows.filter((x) => x.penalty > 0);
   out.push(`明細 ${parsed.rows.length} 行，有扣款的 ${withPenalty.length} 行`);
   for (const x of withPenalty) {
     out.push(
       `- 週 ${x.week || "？"}｜${x.store || "—"} PO ${x.po}｜預計交貨 ${x.due_date || "—"}｜驗收 ${x.receipt_date || "—"}` +
-        `｜訂單 ${fmt(x.order_amount)}｜驗收 ${fmt(x.receipt_amount)}${x.rate ? `｜到貨率 ${x.rate}` : ""}｜扣款 ${fmt(x.penalty)}`,
+        `｜訂單 ${fmt(x.order_amount)}｜驗收 ${fmt(x.receipt_amount)}${x.rate !== null ? `｜交貨率 ${x.rate}%` : ""}｜扣款 ${fmt(x.penalty)}` +
+        `${x.status ? `｜${x.status}` : ""}${x.penalty_date ? ` ${x.penalty_date}` : ""}${x.reason ? `｜不扣款原因 ${x.reason}` : ""}`,
     );
   }
   if (parsed.notes.length) out.push("解析備註：", ...parsed.notes.map((n) => `- ${n}`));

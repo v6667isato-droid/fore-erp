@@ -211,20 +211,56 @@ function doPrint(){ document.getElementById('actionType').value='print'; documen
   );
 }
 
-/** 到貨率明細的測試資料（版面是猜的，等實際下載確認）：202638W 那筆是嘉義店的搖椅 */
+/**
+ * 每週到貨率暨延誤交貨扣款明細表：照 2026/12/12 實際下載的版面——兩列表頭、只列有扣款的 PO、
+ * 每週明細後面接「扣款PO張數」「第N週驗收總計」「門店平均交貨率」三列（週別只寫在這裡，沒有年份）。
+ * 第 38 週那張用規格的例子（嘉義店搖椅 PO 1105679726，扣 20% 13,223）；其他數字是假的。
+ * [週, PO, 下單日, 店別, 預計交貨日, 驗收日, 訂單金額, 驗收金額, 交貨率%, 扣款金額, 扣款狀態, 實際扣款日期]
+ */
 export const WEEKLY_FIXTURE = [
-  ["202638", "1B23 HOLA嘉義店", "1105679726", "2026/09/02", "2026/10/06", 66_115, 66_115, "0%", 13_223],
-  ["202638", "1B30 HOLA台中大墩店", "1053334669", "2026/09/15", "2026/09/16", 20_514, 20_514, "100%", 0],
-  ["202640", "1B21 HOLA桃園南崁店", "1053334734", "2026/09/30", "2026/10/20", 28_515, 28_515, "0%", 5_703],
+  [38, "1105679726", "2026/08/20", "1B23 HOLA嘉義店", "2026/09/23", "", 66_115, 0, 0, 13_223, "已扣款(FI過帳)", "2026/11/01"],
+  [40, "1000000040", "2026/09/10", "1B21 HOLA桃園南崁店", "2026/09/30", "2026/10/20", 28_515, 0, 0, 5_703, "已扣款(FI過帳)", "2026/11/15"],
+  [40, "1000000041", "2026/09/12", "1B21 HOLA桃園南崁店", "2026/10/01", "2026/10/02", 10_000, 5_000, 50, 1_000, "未扣款", ""],
 ];
 
-export function weeklyRows(fixture = WEEKLY_FIXTURE) {
-  const rows = [[], row({ D: "每週到貨率暨延誤交貨扣款明細表" }), row({ A: VENDOR }), row({ A: "週別區間：2026 第38週 ~ 2026 第48週" })];
-  rows.push(row({ A: "週別", B: "店別", C: "訂單編號", D: "預計交貨日", E: "驗收日期", F: "訂單金額", G: "驗收金額", H: "到貨率", I: "扣款金額" }));
-  for (const [week, store, po, due, receipt, order, received, rate, penalty] of fixture) {
-    rows.push(row({ A: week, B: store, C: po, D: date(due), E: date(receipt), F: num(order), G: num(received), H: rate, I: num(penalty) }));
+const WEEK_LABEL = { 38: "2026年第38週2026/09/20~2026/09/26", 48: "2026年第48週2026/11/29~2026/12/05" };
+
+export function weeklyRows(fixture = WEEKLY_FIXTURE, { from = WEEK_LABEL[38], to = WEEK_LABEL[48] } = {}) {
+  const rows = [
+    [],
+    [],
+    row({ E: "每週到貨率暨延誤交貨扣款明細表" }),
+    row({ O: "日期：", P: date("2026/12/12") }),
+    row({ D: "廠商挑選：", E: "全部", G: "預計交貨期間/線上驗收期間：", J: from, O: "時間：", P: TIME }),
+    row({ D: "店別挑選：", E: "全部", O: "頁次：", P: "第 1 頁 共 1 頁" }),
+    row({ A: "預計交貨期間/線上驗收期間：", E: `${from}至 ${to}` }),
+    row({ A: "廠商編號", B: "訂貨單", D: "訂單下單日", E: "店別", F: "預計", G: "驗收日期", H: "訂單金額", I: "驗收金額", J: "門店交貨率%", K: "預計", L: "實際", M: "交貨", N: "扣款狀態", O: "實際扣款", P: "不扣款", Q: "備註" }),
+    row({ F: "交貨日期", J: "線上EC延遲天數", K: "扣款金額", L: "扣款金額", M: "扣款率", O: "日期", P: "原因" }),
+  ];
+  const pct = (n) => ({ t: "n", v: n, z: "0.00" });
+  for (const week of [...new Set(fixture.map((x) => x[0]))]) {
+    const lines = fixture.filter((x) => x[0] === week);
+    for (const [, po, ordered, store, due, receipt, order, received, rate, penalty, status, paid] of lines) {
+      const deducted = status.startsWith("已扣款");
+      rows.push(row({
+        A: "0000000000", B: po, D: date(ordered), E: store, F: date(due), ...(receipt ? { G: date(receipt) } : {}),
+        H: num(order), I: num(received), J: pct(rate), K: num(penalty), ...(deducted ? { L: num(penalty) } : {}),
+        M: pct(20), N: status, ...(paid ? { O: date(paid) } : {}),
+      }));
+    }
+    const sum = (i) => lines.reduce((s, x) => s + x[i], 0);
+    rows.push(row({ A: "扣款PO張數：", C: num(lines.length), H: num(sum(6)), I: num(sum(7)) }));
+    rows.push(row({ A: `第${week}週驗收總計：`, C: num(lines.length) }));
+    rows.push(row({ A: "門店平均交貨率：", C: "0.00%", E: "(排除DIP採購單, MD新開店採購單, 門店客訂採購單, 急單, 不足最小金額, 總驗收金額/總訂單金額=門店平均交貨率)" }));
   }
-  rows.push(row({ A: "合計", I: num(fixture.reduce((s, x) => s + x[8], 0)) }));
+  rows.push(
+    row({ A: "延誤交貨扣款說明：" }),
+    row({ A: "1. 交貨率計算公式: 總驗收金額/總訂單金額" }),
+    row({ A: "2. 預計交貨日期未交貨視同缺交，交貨率為0%" }),
+    row({ A: "不扣款原因代碼說明：" }),
+    row({ A: "A：確實未收到訂單", F: "B：不可抗拒之天災" }),
+    row({ A: "E：已簽收店未做RC", F: "F：SO開錯為一般訂單" }),
+  );
   return rows;
 }
 

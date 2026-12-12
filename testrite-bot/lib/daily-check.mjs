@@ -330,6 +330,14 @@ export function evaluatePenalties(penalties, { links = {}, orders = [] } = {}) {
         po,
         po_exact: po ? (link ? link.exact !== false : true) : null,
         po_candidates: !po && link?.candidates?.length ? link.candidates : undefined,
+        // 到貨率明細表那一行（店別、交貨日、驗收、交貨率、扣款狀態），給 ERP 頁面和申請不扣款用
+        weekly: link?.row
+          ? Object.fromEntries(
+              ["week", "store", "due_date", "receipt_date", "order_amount", "receipt_amount", "rate", "penalty", "status", "penalty_date", "reason"].map(
+                (k) => [k, link.row[k] ?? null],
+              ),
+            )
+          : undefined,
       },
       sortKey: p.doc_date ? -Date.parse(p.doc_date) : 0,
     });
