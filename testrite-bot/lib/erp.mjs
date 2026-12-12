@@ -148,6 +148,12 @@ export async function loadAlerts(erp, { manualSince }) {
   return [...open, ...manual];
 }
 
+/** 已經對到 PO 的到貨率扣款（E）：external_ref → PO。這些不用再下載到貨率明細表查 */
+export async function loadPenaltyPos(erp) {
+  const rows = await erp.selectAll("testrite_alerts", { select: "external_ref,detail", kind: "eq.delivery_penalty", order: "id" });
+  return new Map(rows.filter((r) => r.detail?.po).map((r) => [r.external_ref, r.detail.po]));
+}
+
 /**
  * 把 planAlerts 的結果寫回 testrite_alerts。
  * 回傳新增後的 id 對照（kind|external_ref → id），通知成功後用來更新 last_notified。

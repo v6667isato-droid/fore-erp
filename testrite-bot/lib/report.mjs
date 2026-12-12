@@ -1,6 +1,7 @@
 // 特力的非同步報表：在報表頁按「列印」→ 報表進「我的報表」（ReportQueue.action）排隊 → 完成後下載。
 //
-// Patrick 2026/12/12 同意：只有「銀行電匯對帳單」和「應付帳款對帳單」兩頁可以按列印、下載報表。
+// Patrick 2026/12/12 同意：只有「銀行電匯對帳單」「應付帳款對帳單」「每週到貨率暨延誤交貨扣款明細表」三頁
+// 可以按列印、下載報表（到貨率明細表是後來同意的，用來查到貨率扣款是哪張 PO）。
 // 列印只會產生報表，不會改到特力的訂單、發票或付款資料。其他按鈕、其他頁面照樣全部擋掉。
 import fs from "node:fs";
 import path from "node:path";
@@ -13,6 +14,7 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 export const REPORT_PAGES = {
   "PayBankReport.action": { title: "銀行電匯對帳單", match: /電匯/ },
   "PayReport.action": { title: "應付帳款對帳單", match: /應付帳款/ },
+  "WeeklyRateReport.action": { title: "每週到貨率暨延誤交貨扣款明細表", match: /到貨率/ },
 };
 
 export const REPORT_QUEUE_ACTION = "ReportQueue.action";
@@ -20,9 +22,9 @@ export const REPORT_QUEUE_ACTION = "ReportQueue.action";
 // Struts 方法名稱看起來會改資料的一律不放行（列印、查詢、下載可以）
 const DESTRUCTIVE = "save|update|delete|del|remove|cancel|submit|confirm|upload|import|apply|approve|modify|edit";
 
-/** 報表工作要放行的 POST：兩個報表頁（含列印）＋我的報表（不含刪除之類） */
+/** 報表工作要放行的 POST：三個報表頁（含列印）＋我的報表（不含刪除之類） */
 export const REPORT_POST_RULES = [
-  new RegExp(`/TLW/(PayBankReport|PayReport)(!(?![A-Za-z]*(${DESTRUCTIVE}))[A-Za-z]+)?\\.action$`, "i"),
+  new RegExp(`/TLW/(PayBankReport|PayReport|WeeklyRateReport)(!(?![A-Za-z]*(${DESTRUCTIVE}))[A-Za-z]+)?\\.action$`, "i"),
   new RegExp(`/TLW/ReportQueue(!(?![A-Za-z]*(${DESTRUCTIVE}))[A-Za-z]+)?\\.action$`, "i"),
 ];
 
@@ -30,7 +32,7 @@ export const REPORT_POST_RULES = [
 export const REPORT_DENY_BODY = /刪除|(?:^|[^A-Za-z])(?:[Dd]el|[Dd]elete|[Rr]emove|[Cc]ancel|DEL|DELETE|REMOVE)(?![a-z])/;
 
 /** 唯讀保護的 denyRules：報表頁和我的報表上，送出內容像刪除的照樣擋（其他工作的查詢不受影響） */
-export const REPORT_DENY_RULES = [{ path: /\/TLW\/(PayBankReport|PayReport|ReportQueue)\b/, body: REPORT_DENY_BODY }];
+export const REPORT_DENY_RULES = [{ path: /\/TLW\/(PayBankReport|PayReport|WeeklyRateReport|ReportQueue)\b/, body: REPORT_DENY_BODY }];
 
 /** 預設期間：預計匯款日期上個月 1 日～本月 5 日；入帳年月 3 個月前～2 個月後 */
 export function defaultRanges(today = taipeiToday()) {
@@ -45,7 +47,7 @@ export function defaultRanges(today = taipeiToday()) {
 
 /** 只有允許的報表頁可以按列印；這是 clickButton 不准按列印的唯一例外 */
 export async function clickPrintButton(frame, action) {
-  if (!REPORT_PAGES[action]) throw new Error(`程式不允許在 ${action} 按「列印」（只有銀行電匯對帳單、應付帳款對帳單可以）`);
+  if (!REPORT_PAGES[action]) throw new Error(`程式不允許在 ${action} 按「列印」（只有銀行電匯對帳單、應付帳款對帳單、每週到貨率暨延誤交貨扣款明細表可以）`);
   const byValue = frame.locator('input[type="button"][value="列印"], input[type="submit"][value="列印"]');
   const target = (await byValue.count()) ? byValue.first() : frame.getByRole("button", { name: "列印", exact: true }).first();
   if (!(await target.count())) throw new Error("找不到「列印」按鈕");
@@ -426,5 +428,48 @@ export function payReportConditions(from, to) {
     await choose("endYear", String(to.y));
     await choose("endMonth", pad(to.m));
     return { 入帳年月: `${from.y}/${pad(from.m)} ～ ${to.y}/${pad(to.m)}`, 日期類型: picked };
+  };
+}
+
+// ---- 每週到貨率暨延誤交貨扣款明細表 ----
+
+/** 「第38週 2026/09/20~2026/09/26」→ { week: 38, from: "2026-09-20", to: "2026-09-26" } */
+export function parseWeekOption(label) {
+  const m = String(label).match(/第\s*(\d+)\s*週\s*(\d{4})\/(\d{2})\/(\d{2})\s*[~～]\s*(\d{4})\/(\d{2})\/(\d{2})/);
+  if (!m) return null;
+  return { week: Number(m[1]), from: `${m[2]}-${m[3]}-${m[4]}`, to: `${m[5]}-${m[6]}-${m[7]}` };
+}
+
+/** 年度下拉改了之後，等週次選單換成那一年的週（有的頁面會重新載入選項） */
+async function chooseYearWeek(frame, yearId, weekId, { y, w }) {
+  const year = frame.locator(`#${yearId}`);
+  if (!(await year.count())) throw new Error(`找不到週別的年度下拉選單 #${yearId}`);
+  const years = (await year.locator("option").allTextContents()).map((o) => o.trim());
+  if (!years.includes(String(y))) throw new Error(`#${yearId} 沒有 ${y} 年（有：${years.join("、")}）`);
+  if ((await year.inputValue()) !== String(y)) await year.selectOption({ label: String(y) });
+  const week = frame.locator(`#${weekId}`);
+  const deadline = Date.now() + 15_000;
+  let labels = [];
+  while (Date.now() < deadline) {
+    labels = (await week.locator("option").allTextContents().catch(() => [])).map((o) => o.trim());
+    // 第 1 週的結束日在那一年，代表選項已經換成那一年的週
+    const first = labels.map(parseWeekOption).find((o) => o && o.week === 1);
+    if (first && first.to.startsWith(String(y))) break;
+    await sleep(500);
+  }
+  const label = labels.find((l) => parseWeekOption(l)?.week === w);
+  if (!label) throw new Error(`#${weekId} 找不到 ${y} 年第 ${w} 週（有 ${labels.length} 個選項：${labels.slice(0, 3).join("、")}…）`);
+  await week.selectOption({ label });
+  return label;
+}
+
+/**
+ * 每週到貨率暨延誤交貨扣款明細表：週別 from～to（{ y, w }，w 是特力的週次「第N週」）。店別、廠商留空＝全部。
+ */
+export function weeklyRateConditions(from, to) {
+  return async (frame) => {
+    const start = await chooseYearWeek(frame, "startYear", "startWeek", from);
+    const end = await chooseYearWeek(frame, "endYear", "endWeek", to);
+    return { 週別: `${from.y} ${start} ～ ${to.y} ${end}` };
   };
 }

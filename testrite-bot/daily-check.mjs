@@ -18,12 +18,13 @@ import { pathToFileURL } from "node:url";
 import { BOT_DIR, getErpConfig, getTelegramConfig, getTestriteConfig, loadEnvFile } from "./lib/env.mjs";
 import { withTestriteSession } from "./lib/session.mjs";
 import { PO_STATUS_POST_RULE, fetchPoStatus } from "./lib/po-status.mjs";
-import { REPORT_DENY_RULES, REPORT_POST_RULES, defaultRanges, generateReport, payReportConditions } from "./lib/report.mjs";
+import { REPORT_DENY_RULES, REPORT_POST_RULES, defaultRanges, generateReport, payReportConditions, weeklyRateConditions } from "./lib/report.mjs";
+import { linkPenalties, parseWeeklyRate, weekOfRef } from "./lib/weekly-rate.mjs";
 import { readWorkbook } from "./lib/xls.mjs";
 import { parsePayReport } from "./lib/pay-report.mjs";
 import { isoDate, taipeiToday } from "./lib/legacy.mjs";
 import { redactText } from "./lib/redact.mjs";
-import { applyAlertPlan, createErpClient, loadAlerts, loadHolaOrders, markNotified, saveOrderPo } from "./lib/erp.mjs";
+import { applyAlertPlan, createErpClient, loadAlerts, loadHolaOrders, loadPenaltyPos, markNotified, saveOrderPo } from "./lib/erp.mjs";
 import { createTelegram } from "./lib/telegram.mjs";
 import {
   DEFAULTS,
@@ -50,8 +51,9 @@ const BACKFILL_REASON = {
 /**
  * 每日檢查本體（不含登入和設定檔，方便測試）。
  * @param {object} p
- * @param {() => Promise<object>} p.fetchTestrite  回傳 fetchPoStatus 的結果，另加 payReport：
- *   { penalties, notes, from, to }（應付帳款對帳單解析結果）、{ error }（下載失敗）或沒有（--skip-e）
+ * @param {(ctx) => Promise<object>} p.fetchTestrite  回傳 fetchPoStatus 的結果，另加 payReport：
+ *   { penalties, notes, from, to, links, weeklyError }（應付帳款對帳單解析結果＋對到的 PO）、{ error }（下載失敗）或沒有（--skip-e）
+ *   ctx.knownPenaltyPos()：ERP 裡已經對到 PO 的到貨率扣款（external_ref → PO），這些不用再查到貨率明細表
  * @param {object} p.erp        createErpClient 的結果
  * @param {object|null} p.telegram  createTelegram 的結果；null 代表沒設定 Telegram
  * @param {boolean} p.dryRun    試跑：不寫 ERP、不推播
@@ -60,7 +62,7 @@ export async function runDailyCheck({ fetchTestrite, erp, telegram, dryRun = fal
   const opt = { ...DEFAULTS, ...options };
   const today = isoDate(taipeiToday(now));
 
-  const testrite = await fetchTestrite();
+  const testrite = await fetchTestrite({ knownPenaltyPos: () => loadPenaltyPos(erp) });
   const missing = REQUIRED_FIELDS.filter((f) => testrite.missing?.includes(f));
   if (missing.length) throw new Error(`特力訂單狀態查詢的表格少了欄位：${missing.join("、")}，這次不判斷`);
   if (!testrite.rows.length) throw new Error("特力訂單狀態查詢沒有任何資料，可能查詢失敗，這次不判斷");
@@ -87,11 +89,15 @@ export async function runDailyCheck({ fetchTestrite, erp, telegram, dryRun = fal
     penalty = { status: "failed", error: pay.error, details: pay.details };
     warnings.push(`今天沒檢查到貨率扣款：應付帳款對帳單下載失敗（${pay.error}）`);
   } else if (pay) {
-    const e = evaluatePenalties(pay.penalties);
+    const e = evaluatePenalties(pay.penalties, { links: pay.links || {}, orders });
     findings.push(...e.findings);
     evaluatedKinds.push(KIND.E);
-    notes.push(...e.notes, ...(pay.notes || []).map((n) => `應付帳款對帳單：${n}`));
-    penalty = { status: "ok", from: pay.from, to: pay.to, count: e.findings.length };
+    notes.push(...e.notes, ...(pay.notes || []).map((n) => `應付帳款對帳單：${n}`), ...(pay.weeklyNotes || []).map((n) => `到貨率明細表：${n}`));
+    const linked = e.findings.filter((f) => f.detail.po).length;
+    penalty = { status: "ok", from: pay.from, to: pay.to, count: e.findings.length, linked, weeklyError: pay.weeklyError || null };
+    if (pay.weeklyError && linked < e.findings.length) {
+      warnings.push(`到貨率扣款沒查到是哪張 PO：每週到貨率暨延誤交貨扣款明細表下載失敗（${pay.weeklyError}），明天會再查`);
+    }
   }
   const manualSince = new Date(now.getTime() - opt.continuityDays * 86_400_000).toISOString();
   const alerts = await loadAlerts(erp, { manualSince });
@@ -161,7 +167,10 @@ export function formatReport(report, { user } = {}) {
   out.push(`特力：下單日期 ${t.from} ～ ${t.to}，未取消 ${t.active} 筆、已取消 ${t.cancelled} 筆，共 ${t.pos} 張 PO`);
   out.push(`ERP：Hola 訂單 ${report.erp.orders} 張（有 PO 號 ${report.erp.withPo} 張）`);
   const pen = report.penalty || { status: "skipped" };
-  if (pen.status === "ok") out.push(`應付帳款對帳單：入帳年月 ${pen.from} ～ ${pen.to}，到貨率扣款 ${pen.count} 筆`);
+  if (pen.status === "ok") {
+    out.push(`應付帳款對帳單：入帳年月 ${pen.from} ～ ${pen.to}，到貨率扣款 ${pen.count} 筆${pen.count ? `（對到 PO ${pen.linked ?? 0} 筆）` : ""}`);
+    if (pen.weeklyError) out.push(`每週到貨率暨延誤交貨扣款明細表：❌ 下載失敗：${redactText(pen.weeklyError, { user })}`);
+  }
   else if (pen.status === "failed") {
     out.push(`應付帳款對帳單：❌ 下載失敗，E 到貨率扣款這次不判斷：${redactText(pen.error, { user })}`);
     if (pen.details) out.push(...pen.details.split("\n").map((l) => `  ${redactText(l, { user })}`));
@@ -256,7 +265,37 @@ async function main() {
     }
   }
 
-  const fetchTestrite = () => {
+  /** 還沒對到 PO 的到貨率扣款：下載那幾週的到貨率明細表來對（失敗只記 weeklyError） */
+  async function linkPenaltyPos(page, penalties, knownPenaltyPos) {
+    const links = {};
+    const deductions = penalties.filter((p) => p.amount < 0);
+    if (!deductions.length) return { links };
+    const known = knownPenaltyPos ? await knownPenaltyPos() : new Map();
+    const need = [];
+    for (const p of deductions) {
+      if (known.get(p.key)) links[p.key] = { po: known.get(p.key), exact: true, candidates: [], row: null };
+      else need.push(p);
+    }
+    const weeks = need.map((p) => weekOfRef(p.ref)).filter(Boolean).sort((a, b) => a.y * 100 + a.w - (b.y * 100 + b.w));
+    if (!weeks.length) return { links, weeklyNotes: need.length ? ["到貨率扣款沒有週別單號（例如 202638W），沒辦法查 PO"] : [] };
+    const [from, to] = [weeks[0], weeks.at(-1)];
+    progress(`下載每週到貨率暨延誤交貨扣款明細表（${from.y} 第 ${from.w} 週 ～ ${to.y} 第 ${to.w} 週），查扣款是哪張 PO`);
+    try {
+      const saved = await generateReport(page, config, "WeeklyRateReport.action", weeklyRateConditions(from, to), {
+        outDir: path.join(outDir, "reports"),
+        baseName: `weekly-${stamp}`,
+        progress: (m) => progress(`到貨率明細表：${m}`),
+      });
+      const parsed = parseWeeklyRate(readWorkbook(saved.file));
+      for (const [key, link] of linkPenalties(need, parsed.rows)) links[key] = link;
+      return { links, weeklyNotes: parsed.notes };
+    } catch (error) {
+      progress("到貨率明細表下載失敗，扣款這次對不到 PO");
+      return { links, weeklyError: redactText(error.message.split("\n")[0], { user: config.user }) };
+    }
+  }
+
+  const fetchTestrite = (ctx = {}) => {
     progress("登入特力後台");
     return withTestriteSession(
       config,
@@ -272,6 +311,7 @@ async function main() {
           throw error;
         }
         const payReport = values["skip-e"] ? undefined : await fetchPayReport(page);
+        if (payReport && !payReport.error) Object.assign(payReport, await linkPenaltyPos(page, payReport.penalties, ctx.knownPenaltyPos));
         progress("讀 ERP、判斷異常");
         return { ...poStatus, payReport };
       },

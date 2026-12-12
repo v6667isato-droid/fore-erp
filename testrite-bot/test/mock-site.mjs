@@ -4,7 +4,7 @@
 import http from "node:http";
 import { verifySync, createGuardrails } from "otplib";
 import { addDays, isoDate, taipeiToday } from "../lib/legacy.mjs";
-import { bankRows, payBankPage, payReportPage, payRows, reportQueuePage, workbookBuffer } from "./mock-reports.mjs";
+import { bankRows, payBankPage, payReportPage, payRows, reportQueuePage, weeklyRatePage, weeklyRows, workbookBuffer } from "./mock-reports.mjs";
 
 const guardrails = createGuardrails({ MIN_SECRET_BYTES: 10 });
 
@@ -16,10 +16,7 @@ const LEGACY_PAGES = {
   "PayBankReport.action": { title: "銀行電匯對帳單", dynamic: true },
   "PayReport.action": { title: "應付帳款對帳單", dynamic: true },
   "SupplierFeeSummaryReport.action": { title: "平台交易費彙總表", form: `<button>列印</button>` },
-  "WeeklyRateReport.action": {
-    title: "每週到貨率暨延誤交貨扣款明細表",
-    form: `週次 <select name="week"><option>第 38 週</option></select><button>列印</button>`,
-  },
+  "WeeklyRateReport.action": { title: "每週到貨率暨延誤交貨扣款明細表", dynamic: true },
   "ReportQueue.action": { title: "我的報表", dynamic: true },
   "PoEdi.action": { title: "訂貨單資料下載", form: `<button>下載</button>` },
 };
@@ -230,8 +227,9 @@ export async function startMockSite({
   downloadMode = "popup",
   bankRowsData = bankRows(),
   payRowsData = payRows(),
+  weeklyRowsData = weeklyRows(),
   printCreatesJob = true,
-  queueNames = { bank: "HOLA-銀行電匯對帳單", pay: "HOLA-應付帳款對帳單" },
+  queueNames = { bank: "HOLA-銀行電匯對帳單", pay: "HOLA-應付帳款對帳單", weekly: "HOLA-每週到貨率暨延誤交貨扣款明細表" },
 }) {
   const posts = [];
   // 我的報表：一開始就有一份舊的應付帳款對帳單（測試要能分辨哪一份是這次產生的）
@@ -307,6 +305,17 @@ export async function startMockSite({
           return html(200, page.replace("</body>", "<script>alert('報表已排入「我的報表」，完成後請至我的報表下載');</script></body>"));
         });
       }
+      if (action === "WeeklyRateReport.action") {
+        if (req.method === "GET") return html(200, weeklyRatePage());
+        return readForm((form) => {
+          if (form.actionType !== "print") return html(200, weeklyRatePage());
+          printed.push({ action, form });
+          const id = jobs.length + 1;
+          const description = `週別區間:${form.startYear}${String(form.startWeek).padStart(2, "0")}~${form.endYear}${String(form.endWeek).padStart(2, "0")}`;
+          if (printCreatesJob) jobs.push({ id, name: queueNames.weekly, printedAt: `2026/12/12 08:${String(20 + id).padStart(2, "0")}:00`, description, kind: "weekly", format: form.rptFormat || "pdf", status: "處理中", polls: 0 });
+          return html(200, weeklyRatePage());
+        });
+      }
       if (action === "ReportQueue.action" && req.method === "GET") {
         // 處理中的報表：被看過 2 次後才完成（測試程式要會等）
         for (const j of jobs) if (j.status === "處理中" && ++j.polls >= 2) j.status = "完成";
@@ -328,7 +337,7 @@ export async function startMockSite({
           res.writeHead(200, { "Content-Type": "application/pdf", "Content-Disposition": 'attachment; filename="report.pdf"' });
           return res.end("%PDF-1.4 fake");
         }
-        const rows = job.kind === "bank" ? bankRowsData : job.kind === "pay" ? payRowsData : [["應付帳款對帳單"], ["（舊的報表）"]];
+        const rows = { bank: bankRowsData, pay: payRowsData, weekly: weeklyRowsData }[job.kind] || [["應付帳款對帳單"], ["（舊的報表）"]];
         const bookType = job.kind === "bank" ? "biff8" : "xlsx";
         const body = workbookBuffer(rows, bookType);
         res.writeHead(200, {

@@ -13,8 +13,10 @@ import { REPORT_DENY_BODY, REPORT_DENY_RULES, REPORT_POST_RULES, clickPrintButto
 import { openLegacyFrame } from "../lib/legacy.mjs";
 import { withTestriteSession } from "../lib/session.mjs";
 import { decide, decodeBody } from "../lib/guard.mjs";
-import { defaultRanges, latestDownload } from "../reports.mjs";
-import { BANK_FIXTURE, bankRows, payRows, workbookBuffer } from "./mock-reports.mjs";
+import { defaultRanges, formatLinks, latestDownload } from "../reports.mjs";
+import { linkPenalties, parseWeeklyRate, weekKey, weekOfDate, weekOfRef, weeksBefore } from "../lib/weekly-rate.mjs";
+import { parseWeekOption } from "../lib/report.mjs";
+import { BANK_FIXTURE, WEEKLY_FIXTURE, bankRows, payRows, weeklyRows, workbookBuffer } from "./mock-reports.mjs";
 import { startMockSite } from "./mock-site.mjs";
 
 test("檔案種類看檔頭判斷", () => {
@@ -101,7 +103,47 @@ for (const bookType of ["biff8", "xlsx"]) {
   });
 }
 
-test("唯讀保護的報表例外：只放行兩個報表頁和我的報表，刪除之類的照樣擋", () => {
+test("特力週次：網頁選項、日期換週次、往前推、扣款單號", () => {
+  assert.deepEqual(parseWeekOption("第38週 2026/09/20~2026/09/26"), { week: 38, from: "2026-09-20", to: "2026-09-26" });
+  assert.deepEqual(weekOfDate({ y: 2026, m: 12, d: 12 }), { y: 2026, w: 49 });
+  assert.deepEqual(weekOfDate({ y: 2026, m: 1, d: 4 }), { y: 2026, w: 1 });
+  assert.deepEqual(weekOfDate({ y: 2026, m: 1, d: 2 }), { y: 2025, w: 52 });
+  assert.deepEqual(weeksBefore({ y: 2026, w: 3 }, 9), { y: 2025, w: 46 });
+  assert.deepEqual(weekOfRef("202638W"), { y: 2026, w: 38 });
+  assert.equal(weekOfRef("GS00000001"), null);
+  assert.equal(weekKey("2026 第38週"), "202638");
+  assert.equal(weekKey("202638"), "202638");
+});
+
+for (const bookType of ["biff8", "xlsx"]) {
+  test(`到貨率明細解析（${bookType}）：PO、週別、扣款金額`, () => {
+    const parsed = parseWeeklyRate(readWorkbook(workbookBuffer(weeklyRows(), bookType)));
+    assert.deepEqual(parsed.notes, []);
+    assert.equal(parsed.rows.length, WEEKLY_FIXTURE.length);
+    assert.deepEqual(
+      parsed.rows.map((x) => [x.week, x.po, x.due_date, x.receipt_date, x.penalty]),
+      [
+        ["202638", "1105679726", "2026-09-02", "2026-10-06", 13_223],
+        ["202638", "1053334669", "2026-09-15", "2026-09-16", 0],
+        ["202640", "1053334734", "2026-09-30", "2026-10-20", 5_703],
+      ],
+    );
+  });
+}
+
+test("到貨率扣款對到 PO：同週同金額；金額不同但那週只有一張；有兩張就不猜", () => {
+  const rows = parseWeeklyRate(readWorkbook(workbookBuffer(weeklyRows(), "xlsx"))).rows;
+  const p = (key, ref, amount, tax = null) => ({ key, ref, refFull: ref, amount, tax, description: "未達交貨率扣款" });
+  const links = linkPenalties([p("a", "202638W", -13_223, -661), p("b", "202640W", -5_000), p("c", "202641W", -1)], rows);
+  assert.deepEqual([links.get("a").po, links.get("a").exact], ["1105679726", true]);
+  assert.deepEqual([links.get("b").po, links.get("b").exact], ["1053334734", false]);
+  assert.deepEqual([links.get("c").po, links.get("c").candidates], [null, []]);
+  const two = [...rows, { ...rows[0], po: "1999999999" }];
+  assert.deepEqual([linkPenalties([p("a", "202638W", -13_223)], two).get("a").po, linkPenalties([p("a", "202638W", -13_223)], two).get("a").candidates], [null, ["1105679726", "1999999999"]]);
+  assert.match(formatLinks([p("a", "202638W", -13_223, -661)], rows), /202638W -13,223：PO 1105679726$/m);
+});
+
+test("唯讀保護的報表例外：只放行三個報表頁和我的報表，刪除之類的照樣擋", () => {
   const base = "https://tpp.testritegroup.com";
   const allow = (p) => decide("POST", `${base}${p}`, REPORT_POST_RULES);
   assert.equal(allow("/TLW/PayBankReport.action"), "allow");
@@ -111,7 +153,9 @@ test("唯讀保護的報表例外：只放行兩個報表頁和我的報表，�
   assert.equal(allow("/TLW/ReportQueue!download.action"), "allow");
   assert.equal(allow("/TLW/ReportQueue!delete.action"), "block");
   assert.equal(allow("/TLW/PayReport!save.action"), "block");
-  assert.equal(allow("/TLW/WeeklyRateReport!print.action"), "block");
+  assert.equal(allow("/TLW/WeeklyRateReport.action"), "allow");
+  assert.equal(allow("/TLW/WeeklyRateReport!save.action"), "block");
+  assert.equal(allow("/TLW/SupplierFeeSummaryReport.action"), "block");
   assert.equal(allow("/TLW/InvoiceApply.action"), "block");
 });
 
@@ -127,7 +171,7 @@ test("唯讀保護的報表例外：送出內容像刪除的照樣擋", () => {
 });
 
 test("列印按鈕：其他頁面一律不准按", async () => {
-  await assert.rejects(clickPrintButton({}, "WeeklyRateReport.action"), /不允許/);
+  await assert.rejects(clickPrintButton({}, "SupplierFeeSummaryReport.action"), /不允許/);
   await assert.rejects(clickPrintButton({}, "InvPoStatusQuery.action"), /不允許/);
 });
 
@@ -313,4 +357,16 @@ test("報表下載（模擬站）：就算有人按了我的報表的「刪除�
   } finally {
     await site.close();
   }
+});
+
+test("報表下載（模擬站）：到貨率明細表跨年選週別（年度改了要等週次選單換掉）", { skip, timeout: 180_000 }, async () => {
+  const { status, stdout, stderr, site } = await runReports({}, ["--only", "weekly", "--weeks", "2025-50~2026-40"]);
+  assert.equal(status, 0, `${stderr}\n${stdout}`);
+  assert.equal(site.printed.length, 1);
+  const { action, form } = site.printed[0];
+  assert.equal(action, "WeeklyRateReport.action");
+  assert.deepEqual([form.startYear, form.startWeek, form.endYear, form.endWeek, form.rptFormat], ["2025", "50", "2026", "40", "xls"]);
+  assert.match(stdout, /週別 2025 第50週 2025\/12\/14~2025\/12\/20 ～ 2026 第40週 2026\/10\/04~2026\/10\/10/);
+  assert.match(stdout, /週 202638｜1B23 HOLA嘉義店 PO 1105679726｜預計交貨 2026-09-02｜驗收 2026-10-06｜訂單 66,115｜驗收 66,115｜到貨率 0%｜扣款 13,223/);
+  assert.match(stdout, /唯讀保護：沒有擋下任何請求 ✅/);
 });

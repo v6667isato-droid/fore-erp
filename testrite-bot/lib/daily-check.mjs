@@ -116,9 +116,9 @@ export function planPoBackfill(orders) {
   return { updates, skipped };
 }
 
-/** 店名精簡：特力的店名都帶「HOLA」（例如「HOLA嘉義店」），訊息裡拿掉 */
+/** 店名精簡：特力的店名都帶「HOLA」（例如「HOLA嘉義店」），報表裡前面還有店號（「1B23 HOLA嘉義店」），訊息裡都拿掉 */
 export function shortStore(store) {
-  return String(store ?? "").replace(/^\s*HOLA\s*/i, "").trim();
+  return String(store ?? "").replace(/^\s*\d[0-9A-Z]{2,4}\s+/, "").replace(/^\s*HOLA\s*/i, "").trim();
 }
 
 /** 把特力資料列依 PO 分組，區分未取消／已取消 */
@@ -282,9 +282,11 @@ const ymSlash = (ym) => (ym ? ym.replace("-", "/") : "？");
 /**
  * E：應付帳款對帳單裡的到貨率扣款。金額是正的（扣款後又退回）不通知，記在 notes，月對帳時處理。
  * @param {Array} penalties  parsePayReport 的 penalties
+ * @param {object} p.links   penalty.key → { po, exact, candidates, row }（到貨率明細表對到的 PO）
+ * @param {Array} p.orders   ERP Hola 訂單（用 PO 找訂單，連到 order_id、列出商品）
  * @returns {{ findings: Array, notes: string[] }}
  */
-export function evaluatePenalties(penalties) {
+export function evaluatePenalties(penalties, { links = {}, orders = [] } = {}) {
   const findings = [];
   const notes = [];
   for (const p of penalties) {
@@ -294,14 +296,28 @@ export function evaluatePenalties(penalties) {
       continue;
     }
     const total = p.amount + (p.tax ?? 0);
+    const link = links[p.key] || null;
+    const po = link?.po || p.po || null;
+    const order = po ? orders.find((o) => o.external_po_number === po && !o.deleted_at) || null : null;
+    const when = `入帳 ${ymSlash(p.ym)}，${p.expected_remit_date ? `${shortDate(p.expected_remit_date)} 匯款時扣` : "預計匯款日未定"}`;
+    let message;
+    if (po) {
+      const store = link?.row?.store ? `${shortStore(link.row.store)} ` : "";
+      const items = order ? describeItems(order.items || []) : "";
+      message =
+        `${name}：${store}PO ${po}${items ? ` ${items}` : ""}${order ? "" : "（ERP 找不到這張訂單）"}` +
+        ` ${fmtAmount(total)}${p.tax !== null ? "（含稅）" : ""}，${when} → 8 週內的訂單可申請不扣款`;
+    } else {
+      const maybe = link?.candidates?.length ? `，可能是 PO ${link.candidates.join("、")}` : "";
+      message =
+        `${name} ${fmtAmount(total)}${p.tax !== null ? "（含稅）" : ""}，${when}${maybe}` +
+        ` → 到「每週到貨率暨延誤交貨扣款明細表」看是哪張 PO，8 週內的訂單可申請不扣款`;
+    }
     findings.push({
       kind: KIND.E,
       external_ref: p.key,
-      order_id: null,
-      message:
-        `${name} ${fmtAmount(total)}${p.tax !== null ? "（含稅）" : ""}，入帳 ${ymSlash(p.ym)}，` +
-        `${p.expected_remit_date ? `${shortDate(p.expected_remit_date)} 匯款時扣` : "預計匯款日未定"}` +
-        ` → 到「每週到貨率暨延誤交貨扣款明細表」看是哪張 PO，8 週內的訂單可申請不扣款`,
+      order_id: order?.id ?? null,
+      message,
       detail: {
         ref: p.refFull,
         doc_no: p.doc_no,
@@ -311,6 +327,9 @@ export function evaluatePenalties(penalties) {
         tax: p.tax,
         ym: p.ym,
         expected_remit_date: p.expected_remit_date,
+        po,
+        po_exact: po ? (link ? link.exact !== false : true) : null,
+        po_candidates: !po && link?.candidates?.length ? link.candidates : undefined,
       },
       sortKey: p.doc_date ? -Date.parse(p.doc_date) : 0,
     });

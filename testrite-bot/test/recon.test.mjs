@@ -65,7 +65,7 @@ test("偵察：登入、列出財務管理選單和各頁欄位，不洩漏資�
   assert.match(out, /表頭：刪除 \/ 報表名稱 \/ 列印日期時間 \/ 報表說明 \/ 報表格式 \/ 報表內容 \/ 報表狀態 \/ 完成時間/);
   assert.match(out, /隱藏欄位名稱：actionType, pageNo, struts\.token/);
   assert.match(out, /== 頁面：每週到貨率暨延誤交貨扣款明細表（WeeklyRateReport\.action）==/);
-  assert.match(out, /select name=week 標籤「週次」/);
+  assert.match(out, /select id=startWeek name=startWeek 標籤「週別：」 選項\(52\)：第1週 2026\/01\/04~2026\/01\/10/);
 
   // 不能出現：帳號、金額、資料列、token 值、網址參數
   assert.doesNotMatch(out, new RegExp(USER));

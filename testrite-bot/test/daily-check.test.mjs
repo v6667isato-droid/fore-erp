@@ -69,6 +69,7 @@ test("店名拿掉 HOLA", () => {
   const { findings } = evaluate({ rows, orders: [], today: TODAY });
   assert.match(findings[0].message, /^嘉義店 PO 1000000001，/);
   assert.equal(shortStore("HOLA 台中大墩店"), "台中大墩店");
+  assert.equal(shortStore("1B23 HOLA嘉義店"), "嘉義店");
   assert.equal(shortStore("新莊店"), "新莊店");
 });
 
@@ -233,6 +234,22 @@ test("E 到貨率扣款：含稅金額、入帳年月、哪天匯款時扣；退
   assert.deepEqual(notes, ["到貨率扣款退回：202640W P01 13,223（入帳 2026/10），月對帳時處理"]);
 });
 
+test("E 對到 PO：列出店、PO、商品，連到 ERP 訂單；對不到時列候選", () => {
+  const orders = [order("1105679726", { id: "o-P", items: ["CH04 搖椅"] })];
+  const links = { "GS00000001:202638W P02": { po: "1105679726", exact: true, candidates: [], row: { store: "1B23 HOLA嘉義店" } } };
+  const [f] = evaluatePenalties([penalty()], { links, orders }).findings;
+  assert.equal(f.order_id, "o-P");
+  assert.equal(f.message, "202638W P02：嘉義店 PO 1105679726 搖椅 -13,884（含稅），入帳 2026/10，2/28 匯款時扣 → 8 週內的訂單可申請不扣款");
+  assert.deepEqual([f.detail.po, f.detail.po_exact], ["1105679726", true]);
+  // ERP 沒有那張訂單
+  const [g] = evaluatePenalties([penalty()], { links, orders: [] }).findings;
+  assert.match(g.message, /PO 1105679726（ERP 找不到這張訂單） -13,884/);
+  // 對不到唯一一張
+  const [h] = evaluatePenalties([penalty()], { links: { "GS00000001:202638W P02": { po: null, candidates: ["1", "2"] } } }).findings;
+  assert.match(h.message, /2\/28 匯款時扣，可能是 PO 1、2 → 到「每週到貨率暨延誤交貨扣款明細表」看是哪張 PO/);
+  assert.equal(h.order_id, null);
+});
+
 test("E 只通知一次：通知過的就算過了 7 天也不提醒", () => {
   const now = new Date("2026-12-20T00:00:00Z");
   const [finding] = evaluatePenalties([penalty()]).findings;
@@ -243,6 +260,14 @@ test("E 只通知一次：通知過的就算過了 7 天也不提醒", () => {
   // 沒通知成功過（推播失敗）的還是要通知
   const retry = planAlerts({ findings: [finding], evaluatedKinds: [KIND.E], alerts: [{ ...alerts[0], last_notified: null }], now });
   assert.deepEqual(retry.notify.map((n) => n.alertId), ["e1"]);
+  // 之前通知時沒對到 PO，之後對到了：只更新訊息和訂單連結，不再推播
+  const links = { [finding.external_ref]: { po: "1105679726", exact: true, candidates: [], row: { store: "1B23 HOLA嘉義店" } } };
+  const [linked] = evaluatePenalties([penalty()], { links, orders: [order("1105679726", { id: "o-P", items: ["CH04 搖椅"] })] }).findings;
+  const later = planAlerts({ findings: [linked], evaluatedKinds: [KIND.E], alerts, now });
+  assert.deepEqual(later.notify, []);
+  assert.equal(later.touches.length, 1);
+  assert.deepEqual([later.touches[0].id, later.touches[0].patch.order_id, later.touches[0].patch.detail.po], ["e1", "o-P", "1105679726"]);
+  assert.match(later.touches[0].patch.message, /嘉義店 PO 1105679726 搖椅/);
 });
 
 test("Telegram 訊息：只有警告也要送；到貨率扣款排在已出貨未驗收後面", () => {
@@ -357,6 +382,7 @@ function erpTables() {
   add("X", null, { notes: "再補訂單編號" }); // 抓不到 → 待人工補
   add("D", "1053334890", { deleted: true }); // 只有已刪除的訂單 → D
   for (const po of ["1300982209", "1105699242", "1300983010", "1053334597"]) add(po, po);
+  add("P", "1105679726", { status: "結案", variant: "v-chair" }); // 202638W 到貨率扣款的那張（嘉義店搖椅）
   // 1105712675 在特力有、ERP 沒有 → D
   // 謝木木的訂單，不該被讀進來
   orders.push({ id: "o-other", order_number: "ORD-OTHER", customer_id: "cu-other", status: "生產中", shipped_date: null, deleted_at: null, internal_notes: "訂單編號：1105712675", external_po_number: null });
@@ -445,7 +471,8 @@ test("每日檢查（模擬站＋模擬 ERP）：試跑不寫入、正式跑通�
       `${KIND.A}:1053334909`,
       `${KIND.E}:GS00000001:202638W P02`,
     ].sort());
-    assert.equal(erp.db.testrite_alerts.find((a) => a.kind === KIND.E).detail.expected_remit_date, "2027-02-28");
+    const e = erp.db.testrite_alerts.find((a) => a.kind === KIND.E);
+    assert.deepEqual([e.detail.expected_remit_date, e.detail.po, e.order_id], ["2027-02-28", "1105679726", "o-P"]);
     assert.ok(erp.db.testrite_alerts.every((a) => a.last_notified), "通知後要記下時間");
     assert.equal(erp.db.testrite_alerts.find((a) => a.kind === KIND.A).order_id, "o-A");
     assert.equal(erp.telegram.messages.length, 1);
@@ -454,14 +481,15 @@ test("每日檢查（模擬站＋模擬 ERP）：試跑不寫入、正式跑通�
     const lines = msg.text.split("\n");
     assert.equal(lines[0], "⚠️ 特力每日檢查");
     assert.match(lines[1], /^【已出貨未驗收】台中大墩店 PO 1053334909 搖椅，ERP \d+\/\d+ 出貨，已 10 天未驗收 → 聯絡店家補驗收$/);
-    assert.match(lines[2], /^【到貨率扣款】202638W P02 -13,884（含稅），入帳 2026\/10，2\/28 匯款時扣 → /);
+    assert.equal(lines[2], "【到貨率扣款】202638W P02：嘉義店 PO 1105679726 搖椅 -13,884（含稅），入帳 2026/10，2/28 匯款時扣 → 8 週內的訂單可申請不扣款");
     assert.match(lines[3], /^【特力已取消】嘉義店 PO 1105693708（ORD-F），ERP 仍是「生產中」→ 確認是否停工$/);
     assert.ok(lines.some((l) => /^【ERP 沒有這張訂單】嘉義店 PO 1105712675，.*ERP 找不到/.test(l)));
     assert.ok(lines.some((l) => /^【ERP 沒有這張訂單】台中大墩店 PO 1053334890，ERP 的 ORD-D 已刪除/.test(l)));
     assert.match(lines.at(-1), /^【已驗收未開票】台中大墩店 PO 1053334924，\d+\/\d+ 驗收 → 開發票$/);
     assert.match(first.stdout, /已送出 1 則 ✅/);
     assert.match(first.stdout, /唯讀保護：沒有擋下任何請求 ✅/);
-    assert.match(first.stdout, /應付帳款對帳單：入帳年月 \d{4}\/\d{2} ～ \d{4}\/\d{2}，到貨率扣款 1 筆/);
+    assert.match(first.stdout, /應付帳款對帳單：入帳年月 \d{4}\/\d{2} ～ \d{4}\/\d{2}，到貨率扣款 1 筆（對到 PO 1 筆）/);
+    assert.match(first.stderr, /下載每週到貨率暨延誤交貨扣款明細表（2026 第 38 週 ～ 2026 第 38 週）/);
     assert.match(first.stderr, /應付帳款對帳單：下載完成/);
     assert.ok(fs.readdirSync(path.join(tmp, "output", "reports")).some((f) => /^pay-\d{8}-\d{6}\.xlsx$/.test(f)));
     const outDir = path.join(tmp, "output");
@@ -477,9 +505,15 @@ test("每日檢查（模擬站＋模擬 ERP）：試跑不寫入、正式跑通�
     assert.match(second.stdout, /已通知過，等 7 天提醒/);
     assert.match(second.stdout, /已通知過（只通知一次）/);
     assert.equal(erp.db.testrite_alerts.length, 6, "不能重複新增");
-    // 只有列印應付帳款對帳單（試跑、正式跑、再跑各一次），沒有其他寫入
-    assert.equal(site.printed.length, 3);
-    assert.ok(site.printed.every((p) => p.action === "PayReport.action"));
+    // 只有列印報表：應付帳款對帳單每次都印；到貨率明細表只在扣款還沒對到 PO 時印（試跑沒寫 ERP，所以正式跑又印一次）
+    assert.deepEqual(site.printed.map((p) => p.action), [
+      "PayReport.action", "WeeklyRateReport.action", // 試跑
+      "PayReport.action", "WeeklyRateReport.action", // 正式跑
+      "PayReport.action", // 再跑：ERP 已經記下 PO
+    ]);
+    const weeklyForm = site.printed[1].form;
+    assert.deepEqual([weeklyForm.startYear, weeklyForm.startWeek, weeklyForm.endYear, weeklyForm.endWeek, weeklyForm.rptFormat], ["2026", "38", "2026", "38", "xls"]);
+    assert.equal(weeklyForm.storeStr, "");
     assert.deepEqual(site.deleted, []);
   });
 });

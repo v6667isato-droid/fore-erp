@@ -8,6 +8,8 @@
 //   npm run reports -- --verify            下載規格測試資料那段期間，和 8/3、10/1、12/1 三筆匯款比對
 //   npm run reports                        預計匯款日期：上個月 1 日～本月 5 日；入帳年月：3 個月前～2 個月後
 //   npm run reports -- --only bank         只下載銀行電匯對帳單（pay：只下載應付帳款對帳單）
+//   npm run reports -- --only weekly       只下載每週到貨率暨延誤交貨扣款明細表（預設最近 10 週；--verify 是第 38～48 週）
+//   npm run reports -- --only weekly --weeks 2026-38~2026-48
 //   npm run reports -- --bank-from 2026-08-01 --bank-to 2026-12-05 --ym-from 2026-06 --ym-to 2027-02
 //   npm run reports -- --verify --local    不登入特力，重新解析 output/reports/ 裡最新下載的檔案（改解析程式後重看結果用）
 import fs from "node:fs";
@@ -17,12 +19,22 @@ import { pathToFileURL } from "node:url";
 import { BOT_DIR, getTestriteConfig } from "./lib/env.mjs";
 import { withTestriteSession } from "./lib/session.mjs";
 import { redactText } from "./lib/redact.mjs";
-import { REPORT_DENY_RULES, REPORT_POST_RULES, defaultRanges, generateReport, payBankConditions, payReportConditions } from "./lib/report.mjs";
+import {
+  REPORT_DENY_RULES,
+  REPORT_POST_RULES,
+  defaultRanges,
+  generateReport,
+  payBankConditions,
+  payReportConditions,
+  weeklyRateConditions,
+} from "./lib/report.mjs";
+import { linkPenalties, parseWeeklyRate, weekOfDate, weeksBefore } from "./lib/weekly-rate.mjs";
+import { taipeiToday } from "./lib/legacy.mjs";
 import { dumpWorkbook, readWorkbook } from "./lib/xls.mjs";
 import { parsePayBank, verifyAgainstTestData } from "./lib/pay-bank.mjs";
 import { parsePayReport } from "./lib/pay-report.mjs";
 
-const VERIFY_RANGE = { bankFrom: "2026-08-01", bankTo: "2026-12-05", ymFrom: "2026-06", ymTo: "2027-02" };
+const VERIFY_RANGE = { bankFrom: "2026-08-01", bankTo: "2026-12-05", ymFrom: "2026-06", ymTo: "2027-02", weeks: "2026-38~2026-48" };
 
 const LINE_LABEL = {
   goods: "貨款",
@@ -118,6 +130,45 @@ export function formatPayReport(parsed) {
   return out.join("\n");
 }
 
+export function formatWeekly(parsed) {
+  const out = ["== 每週到貨率暨延誤交貨扣款明細表：解析結果 =="];
+  if (parsed.header) out.push(`明細表頭：${Object.values(parsed.header.labels).join(" / ")}`);
+  const withPenalty = parsed.rows.filter((x) => x.penalty > 0);
+  out.push(`明細 ${parsed.rows.length} 行，有扣款的 ${withPenalty.length} 行`);
+  for (const x of withPenalty) {
+    out.push(
+      `- 週 ${x.week || "？"}｜${x.store || "—"} PO ${x.po}｜預計交貨 ${x.due_date || "—"}｜驗收 ${x.receipt_date || "—"}` +
+        `｜訂單 ${fmt(x.order_amount)}｜驗收 ${fmt(x.receipt_amount)}${x.rate ? `｜到貨率 ${x.rate}` : ""}｜扣款 ${fmt(x.penalty)}`,
+    );
+  }
+  if (parsed.notes.length) out.push("解析備註：", ...parsed.notes.map((n) => `- ${n}`));
+  return out.join("\n");
+}
+
+/** 應付帳款對帳單的到貨率扣款 × 到貨率明細 → 對到的 PO */
+export function formatLinks(penalties, weeklyRows) {
+  const links = linkPenalties(penalties, weeklyRows);
+  const out = ["== 到貨率扣款對到的 PO =="];
+  if (!links.size) out.push("（應付帳款對帳單沒有到貨率扣款）");
+  for (const p of penalties.filter((x) => links.has(x.key))) {
+    const l = links.get(p.key);
+    out.push(
+      `- ${p.refFull || p.description} ${fmt(p.amount)}：` +
+        (l.po ? `PO ${l.po}${l.exact ? "" : "（金額沒對上，那週只有這張有扣款）"}` : `對不到唯一一張${l.candidates.length ? `，候選 ${l.candidates.join("、")}` : ""}`),
+    );
+  }
+  return out.join("\n");
+}
+
+const PARSERS = { bank: parsePayBank, pay: parsePayReport, weekly: parseWeeklyRate };
+
+/** 「2026-38~2026-48」→ { from: { y, w }, to: { y, w } } */
+function parseWeeksArg(text, name) {
+  const m = String(text).match(/^(\d{4})-(\d{1,2})~(\d{4})-(\d{1,2})$/);
+  if (!m) throw new Error(`${name} 要寫成 2026-38~2026-48`);
+  return { from: { y: Number(m[1]), w: Number(m[2]) }, to: { y: Number(m[3]), w: Number(m[4]) } };
+}
+
 /** output/reports/ 裡最新的 bank-*.xls(x) 或 pay-*.xls(x)（檔名有時間，排序就是新舊） */
 export function latestDownload(outDir, key) {
   const files = fs.existsSync(outDir) ? fs.readdirSync(outDir).filter((f) => new RegExp(`^${key}-\\d{8}-\\d{6}\\.xlsx?$`).test(f)).sort() : [];
@@ -125,7 +176,7 @@ export function latestDownload(outDir, key) {
 }
 
 /** 每一份報表的結果（下載資訊＋解析結果） */
-function formatResults(results, { verify, user }) {
+function formatResults(results, { verify, user, penaltySource = null }) {
   const out = [];
   for (const r of results) {
     out.push("", `#### ${r.job.title}`);
@@ -141,10 +192,22 @@ function formatResults(results, { verify, user }) {
     out.push(`工作表：${r.workbook.sheets.map((sh) => `${sh.name}（${sh.rows.length} 列）`).join("、")}`);
     if (s.dialogs?.length) out.push(`跳出的訊息：${s.dialogs.join("；")}`);
     for (const n of s.notes || []) out.push(`- ${n}`);
-    out.push(r.job.key === "bank" ? formatPayBank(r.parsed, { verify }) : formatPayReport(r.parsed));
+    out.push(r.job.key === "bank" ? formatPayBank(r.parsed, { verify }) : r.job.key === "pay" ? formatPayReport(r.parsed) : formatWeekly(r.parsed));
     if (r.dumpFile) out.push(`結構傾印（給人對照版面，含金額）：${path.relative(process.cwd(), r.dumpFile) || r.dumpFile}`);
   }
+  // 有到貨率明細時，順便把應付帳款對帳單的扣款對到 PO（這次沒下載應付帳款對帳單就用最新下載的那份）
+  const weekly = results.find((r) => r.job.key === "weekly" && r.parsed);
+  if (weekly && penaltySource) out.push("", formatLinks(penaltySource, weekly.parsed.rows));
   return out;
+}
+
+/** 對 PO 用的到貨率扣款：這次的應付帳款對帳單，沒有就讀最新下載的那份 */
+function penaltiesFor(results, outDir) {
+  if (!results.some((r) => r.job.key === "weekly" && r.parsed)) return null;
+  const pay = results.find((r) => r.job.key === "pay" && r.parsed);
+  if (pay) return pay.parsed.penalties;
+  const file = latestDownload(outDir, "pay");
+  return file ? parsePayReport(readWorkbook(file)).penalties : null;
 }
 
 /** --local：不登入，重新解析最新下載的檔案 */
@@ -157,11 +220,15 @@ function runLocal(outDir, jobs, { verify }) {
       continue;
     }
     const workbook = readWorkbook(file);
-    const parsed = job.key === "bank" ? parsePayBank(workbook) : parsePayReport(workbook);
-    results.push({ job, workbook, parsed, saved: { file, size: fs.statSync(file).size } });
+    const parsed = PARSERS[job.key](workbook);
+    // 結構傾印也重寫一份（改了解析程式、或傾印檔不見時方便對照）
+    const dumpFile = file.replace(/\.xlsx?$/, ".dump.txt");
+    fs.writeFileSync(dumpFile, `${dumpWorkbook(workbook)}\n`, { mode: 0o600 });
+    results.push({ job, workbook, parsed, dumpFile, saved: { file, size: fs.statSync(file).size } });
   }
   const time = new Date().toLocaleString("zh-TW", { timeZone: "Asia/Taipei", hour12: false });
-  console.log([`特力報表解析（本機已下載的檔案，沒有登入特力；${time} 台北時間）`, ...formatResults(results, { verify, user: "" })].join("\n"));
+  const penaltySource = penaltiesFor(results, outDir);
+  console.log([`特力報表解析（本機已下載的檔案，沒有登入特力；${time} 台北時間）`, ...formatResults(results, { verify, user: "", penaltySource })].join("\n"));
   if (results.some((r) => r.error)) process.exitCode = 1;
 }
 
@@ -171,13 +238,14 @@ async function main() {
       verify: { type: "boolean", default: false },
       local: { type: "boolean", default: false },
       only: { type: "string", default: "" },
+      weeks: { type: "string" },
       "bank-from": { type: "string" },
       "bank-to": { type: "string" },
       "ym-from": { type: "string" },
       "ym-to": { type: "string" },
     },
   });
-  if (values.only && !["bank", "pay"].includes(values.only)) throw new Error("--only 只能是 bank 或 pay");
+  if (values.only && !["bank", "pay", "weekly"].includes(values.only)) throw new Error("--only 只能是 bank、pay 或 weekly");
   const ranges = defaultRanges();
   if (values.verify) {
     ranges.bankFrom = parseDateArg(VERIFY_RANGE.bankFrom);
@@ -189,6 +257,10 @@ async function main() {
   if (values["bank-to"]) ranges.bankTo = parseDateArg(values["bank-to"], "--bank-to");
   if (values["ym-from"]) ranges.ymFrom = parseYmArg(values["ym-from"], "--ym-from");
   if (values["ym-to"]) ranges.ymTo = parseYmArg(values["ym-to"], "--ym-to");
+  const thisWeek = weekOfDate(taipeiToday());
+  let weeks = { from: weeksBefore(thisWeek, 9), to: thisWeek };
+  if (values.verify) weeks = parseWeeksArg(VERIFY_RANGE.weeks, "--weeks");
+  if (values.weeks) weeks = parseWeeksArg(values.weeks, "--weeks");
 
   const outDir = path.join(process.env.TESTRITE_OUTPUT_DIR || path.join(BOT_DIR, "output"), "reports");
   fs.mkdirSync(outDir, { recursive: true, mode: 0o700 });
@@ -196,7 +268,8 @@ async function main() {
   const jobs = [
     { key: "bank", action: "PayBankReport.action", title: "銀行電匯對帳單", fill: payBankConditions(ranges.bankFrom, ranges.bankTo) },
     { key: "pay", action: "PayReport.action", title: "應付帳款對帳單", fill: payReportConditions(ranges.ymFrom, ranges.ymTo) },
-  ].filter((j) => !values.only || j.key === values.only);
+    { key: "weekly", action: "WeeklyRateReport.action", title: "每週到貨率暨延誤交貨扣款明細表", fill: weeklyRateConditions(weeks.from, weeks.to) },
+  ].filter((j) => (values.only ? j.key === values.only : j.key !== "weekly")); // 到貨率明細只在 --only weekly 時下載
   if (values.local) return runLocal(outDir, jobs, { verify: values.verify });
   const config = getTestriteConfig();
 
@@ -226,7 +299,7 @@ async function main() {
             const workbook = readWorkbook(saved.file);
             const dumpFile = path.join(outDir, `${job.key}-${stamp}.dump.txt`);
             fs.writeFileSync(dumpFile, `${dumpWorkbook(workbook)}\n`, { mode: 0o600 });
-            const parsed = job.key === "bank" ? parsePayBank(workbook) : parsePayReport(workbook);
+            const parsed = PARSERS[job.key](workbook);
             results.push({ job, saved, workbook, dumpFile, parsed });
             progress(`${tag}：解析完成`);
           } catch (error) {
@@ -242,7 +315,7 @@ async function main() {
     const out = [];
     const time = new Date().toLocaleString("zh-TW", { timeZone: "Asia/Taipei", hour12: false });
     out.push(`特力報表下載（${time} 台北時間）`);
-    out.push(...formatResults(results, { verify: values.verify, user: config.user }));
+    out.push(...formatResults(results, { verify: values.verify, user: config.user, penaltySource: penaltiesFor(results, outDir) }));
     out.push("");
     const v = guardInfo.violations;
     out.push(`唯讀保護：${v.length ? `⚠️ 擋下 ${v.length} 個請求：${v.join("、")}` : "沒有擋下任何請求 ✅"}`);

@@ -179,6 +179,55 @@ export function payReportPage() {
   );
 }
 
+/** 特力的週次：第 1 週從那年第一個星期日開始（2026 年是 1/4），一週日～六 */
+export function testriteWeeks(year) {
+  const jan1 = new Date(Date.UTC(year, 0, 1));
+  const first = new Date(jan1.getTime() + ((7 - jan1.getUTCDay()) % 7) * 864e5);
+  const fmt = (d) => d.toISOString().slice(0, 10).replaceAll("-", "/");
+  return Array.from({ length: 52 }, (_, i) => {
+    const from = new Date(first.getTime() + i * 7 * 864e5);
+    return `第${i + 1}週 ${fmt(from)}~${fmt(new Date(from.getTime() + 6 * 864e5))}`;
+  });
+}
+
+/** 每週到貨率暨延誤交貨扣款明細表：年度改了，週次選單用 JS 換成那一年的週（真的頁面可能也是這樣） */
+export function weeklyRatePage() {
+  const years = ["2024", "2025", "2026", "2027"].map((y) => `<option${y === "2026" ? " selected" : ""}>${y}</option>`).join("");
+  const weeks = testriteWeeks(2026).map((w, i) => `<option value="${i + 1}"${i === 47 ? " selected" : ""}>${w}</option>`).join("");
+  const weekTable = JSON.stringify(Object.fromEntries(["2024", "2025", "2026", "2027"].map((y) => [y, testriteWeeks(Number(y))])));
+  return pageShell(
+    "每週到貨率暨延誤交貨扣款明細表",
+    `<form id="f" method="post" action="/TLW/WeeklyRateReport.action"><input type="hidden" name="actionType" id="actionType">
+<table><tr><td>店別：</td><td><input type="text" id="storeStr" name="storeStr"><input type="button" value="選擇"></td></tr>
+<tr><td>廠商編號：</td><td><input type="text" id="vendorStr" name="vendorStr"></td></tr>
+<tr><td>週別：</td><td><select id="startYear" name="startYear" onchange="fill('startWeek', this.value)">${years}</select><select id="startWeek" name="startWeek">${weeks}</select> ~
+<select id="endYear" name="endYear" onchange="fill('endWeek', this.value)">${years}</select><select id="endWeek" name="endWeek">${weeks}</select></td></tr>
+<tr><td>報表格式：</td><td>${formatRadios}</td></tr></table>
+<input type="button" value="列印" onclick="doPrint()"><input type="button" value="清除"></form>`,
+    `var WEEKS=${weekTable};
+function fill(id, year){ setTimeout(function(){ var s=document.getElementById(id); s.innerHTML='';
+  WEEKS[year].forEach(function(w,i){ var o=document.createElement('option'); o.value=String(i+1); o.textContent=w; s.appendChild(o); }); }, 300); }
+function doPrint(){ document.getElementById('actionType').value='print'; document.getElementById('f').submit(); }`,
+  );
+}
+
+/** 到貨率明細的測試資料（版面是猜的，等實際下載確認）：202638W 那筆是嘉義店的搖椅 */
+export const WEEKLY_FIXTURE = [
+  ["202638", "1B23 HOLA嘉義店", "1105679726", "2026/09/02", "2026/10/06", 66_115, 66_115, "0%", 13_223],
+  ["202638", "1B30 HOLA台中大墩店", "1053334669", "2026/09/15", "2026/09/16", 20_514, 20_514, "100%", 0],
+  ["202640", "1B21 HOLA桃園南崁店", "1053334734", "2026/09/30", "2026/10/20", 28_515, 28_515, "0%", 5_703],
+];
+
+export function weeklyRows(fixture = WEEKLY_FIXTURE) {
+  const rows = [[], row({ D: "每週到貨率暨延誤交貨扣款明細表" }), row({ A: VENDOR }), row({ A: "週別區間：2026 第38週 ~ 2026 第48週" })];
+  rows.push(row({ A: "週別", B: "店別", C: "訂單編號", D: "預計交貨日", E: "驗收日期", F: "訂單金額", G: "驗收金額", H: "到貨率", I: "扣款金額" }));
+  for (const [week, store, po, due, receipt, order, received, rate, penalty] of fixture) {
+    rows.push(row({ A: week, B: store, C: po, D: date(due), E: date(receipt), F: num(order), G: num(received), H: rate, I: num(penalty) }));
+  }
+  rows.push(row({ A: "合計", I: num(fixture.reduce((s, x) => s + x[8], 0)) }));
+  return rows;
+}
+
 /**
  * 我的報表：照 2026/12/12 實跑看到的版面——外層排版表格包著報表清單，
  * 欄位：刪除（勾選框）｜報表名稱｜列印日期時間｜報表說明｜報表格式（只是圖示）｜報表內容（「未點選」連結）｜報表狀態｜完成時間。
