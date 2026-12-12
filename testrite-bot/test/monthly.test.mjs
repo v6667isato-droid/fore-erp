@@ -12,12 +12,13 @@ import {
   addYm,
   buildStatement,
   deductionSummary,
+  feeCutoffs,
   formatMonthlyTelegram,
   monthlyReceipts,
   statementNotes,
   statementRef,
 } from "../lib/monthly.mjs";
-import { runMonthly } from "../monthly.mjs";
+import { formatMonthlyReport, runMonthly } from "../monthly.mjs";
 import { BANK_FIXTURE, bankRows, workbookBuffer } from "./mock-reports.mjs";
 import { startMockErp } from "./mock-erp.mjs";
 import { startMockSite } from "./mock-site.mjs";
@@ -118,6 +119,30 @@ test("貨款和 ERP 不同、ERP 找不到、交易費不對 → 異常；已結
   assert.equal(d.status, "已收款");
   assert.match(d.checks.find((x) => x.name === "貨款 PO 1053334597").detail, /29,941（加上之前收的 39,539），ERP ORD-597 69,480$/);
   assert.deepEqual(d.paidOrders.map((p) => p.po), ["1053334678", "1053334597"]);
+});
+
+test("交易費對不上：列出那個月的驗收，並試每月 N 日結帳的切法", () => {
+  // 10 月驗收 94,630，交易費只扣 449（＝ 28,515）：10/28 那張像是算到下個月
+  const receipts = monthlyReceipts([
+    poRow("1300000001", "RC1", "2026-09-03", 57_030),
+    poRow("1300000003", "RC3", "2026-10-08", 28_515),
+    poRow("1300000005", "RC5", "2026-10-28", 66_115),
+  ]);
+  assert.deepEqual(feeCutoffs(receipts, "2026-10", 449), [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27]);
+  assert.deepEqual(feeCutoffs(receipts, "2026-10", 5_000), []);
+  const orders = [order("678", "1053334678", 21_540), order("597", "1053334597", 29_941)];
+  const b = buildStatement(byDate("2026-12-01"), { orders, receipts, coverageFrom: "2025-12" });
+  assert.deepEqual(b.problems, ["交易費 2026/10 扣 449，照驗收算應該是 1,490（淨進貨 94,630）"]);
+  const text = formatMonthlyReport(
+    { range: { from: "2026-11-01", to: "2026-12-05" }, remittances: 1, created: [{ ...b, saved: "dry_run" }], skipped: [], orders, po: null, telegram: { status: "none" }, notes: [] },
+    { dryRun: true },
+  );
+  assert.match(
+    text,
+    /❌ 交易費 2026\/10：扣 449；2026\/10 驗收淨進貨 94,630（2 張）× 1\.5% × 1\.05 ＝ 1,490\n {6}驗收 2026\/10\/08｜PO 1300000003｜未稅 28,515\n {6}驗收 2026\/10\/28｜PO 1300000005｜未稅 66,115\n {6}改成每月 N 日結帳（上個月 N 日之後～這個月 N 日），N ＝ 8、9、.*、27 就對得上\n/,
+  );
+  // 交易費驗算通過的月份不列驗收
+  assert.doesNotMatch(text, /驗收 2026\/09\/03/);
 });
 
 test("8/3 匯款：設定費從交易費拆出來；查不到那麼久的驗收就不驗算交易費", () => {

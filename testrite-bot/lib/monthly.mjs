@@ -70,6 +70,25 @@ export function monthlyReceipts(poRows) {
   return out;
 }
 
+/**
+ * 交易費對不上時找月份的切法：假設特力每月 N 日結帳，
+ * M 月的交易費算「上個月 N 日之後 ～ M 月 N 日」的驗收，回傳算得出這筆交易費的 N（1～31，31＝整個月）。
+ * 只是給人判斷用的線索，不影響驗算結果。
+ */
+export function feeCutoffs(receipts, ym, fee) {
+  const all = [...receipts.values()].flatMap((m) => m.receipts);
+  const prev = addYm(ym, -1);
+  const out = [];
+  for (let day = 1; day <= 31; day += 1) {
+    const dd = String(day).padStart(2, "0");
+    const from = `${prev}-${dd}`; // 不含
+    const to = `${ym}-${dd}`; // 含
+    const untaxed = all.filter((r) => r.date > from && r.date <= to).reduce((s, r) => s + r.untaxed, 0);
+    if (Math.abs(Math.round(untaxed * FEE_RATE) - fee) <= 1) out.push(day);
+  }
+  return out;
+}
+
 /** 交易費行的月份：入帳年月欄，沒有的話看說明「20260901平台交易費」 */
 function feeMonth(line) {
   if (line.ym) return line.ym;
@@ -189,7 +208,9 @@ export function buildStatement(remittance, { orders = [], receipts = null, cover
     const expected = Math.round(month.untaxed * FEE_RATE);
     const ok = Math.abs(-f.amount - expected) <= 1;
     const basis = `${ymSlash(f.ym)} 驗收淨進貨 ${fmt(month.untaxed)}（${month.receipts.length} 張）× 1.5% × 1.05 ＝ ${fmt(expected)}`;
-    checks.push({ name, ok, detail: `扣 ${fmt(-f.amount)}；${basis}`, receipts: month.receipts });
+    const check = { name, ok, detail: `扣 ${fmt(-f.amount)}；${basis}`, receipts: month.receipts };
+    if (!ok) check.cutoffs = feeCutoffs(receipts, f.ym, -f.amount);
+    checks.push(check);
     if (!ok) problems.push(`交易費 ${ymSlash(f.ym)} 扣 ${fmt(-f.amount)}，照驗收算應該是 ${fmt(expected)}（淨進貨 ${fmt(month.untaxed)}）`);
   }
 

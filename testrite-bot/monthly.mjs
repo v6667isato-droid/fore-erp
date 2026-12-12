@@ -161,7 +161,20 @@ export function formatMonthlyReport(report, { dryRun, now = new Date() }) {
       out.push(`  ${LINE_LABEL[l.line_type] || l.line_type}｜${l.description}｜${fmt(l.amount)}${order}`);
     }
     out.push("驗算：");
-    for (const c of b.checks) out.push(`  ${c.ok === true ? "✅" : c.ok === false ? "❌" : "－"} ${c.name}：${c.detail}`);
+    for (const c of b.checks) {
+      out.push(`  ${c.ok === true ? "✅" : c.ok === false ? "❌" : "－"} ${c.name}：${c.detail}`);
+      if (c.ok !== false || !c.receipts) continue;
+      // 交易費對不上：列出那個月的驗收，並試「每月 N 日結帳」的切法，方便找出特力怎麼分月
+      for (const r of [...c.receipts].sort((a, b) => a.date.localeCompare(b.date))) {
+        out.push(`      驗收 ${r.date.replaceAll("-", "/")}｜PO ${r.po}｜未稅 ${fmt(r.untaxed)}`);
+      }
+      const days = c.cutoffs || [];
+      out.push(
+        days.length
+          ? `      改成每月 N 日結帳（上個月 N 日之後～這個月 N 日），N ＝ ${days.join("、")} 就對得上`
+          : "      改成每月 N 日結帳（N ＝ 1～31）也都對不上",
+      );
+    }
     const names = (list) => list.map((p) => `${p.order_number}（PO ${p.po}）`).join("、");
     if (b.paidOrders.length) out.push(`標記已結清：${names(b.paidOrders)}${b.saved === "dry_run" ? "（試跑，沒有寫入）" : ""}`);
     if (b.alreadyPaid.length) out.push(`本來就是已結清：${names(b.alreadyPaid)}`);
