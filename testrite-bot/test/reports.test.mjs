@@ -13,7 +13,7 @@ import { REPORT_DENY_BODY, REPORT_POST_RULES, clickPrintButton, generateReport, 
 import { openLegacyFrame } from "../lib/legacy.mjs";
 import { withTestriteSession } from "../lib/session.mjs";
 import { decide, decodeBody } from "../lib/guard.mjs";
-import { defaultRanges } from "../reports.mjs";
+import { defaultRanges, latestDownload } from "../reports.mjs";
 import { BANK_FIXTURE, bankRows, payRows, workbookBuffer } from "./mock-reports.mjs";
 import { startMockSite } from "./mock-site.mjs";
 
@@ -119,6 +119,29 @@ test("預設期間：預計匯款日期上個月 1 日～本月 5 日；入帳�
   assert.deepEqual(r.bankTo, { y: 2027, m: 1, d: 5 });
   assert.deepEqual(r.ymFrom, { y: 2026, m: 10, d: 1 });
   assert.deepEqual(r.ymTo, { y: 2027, m: 3, d: 1 });
+});
+
+test("--local：不登入，重新解析 output/reports/ 裡最新下載的檔案", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "testrite-local-"));
+  const dir = path.join(tmp, "reports");
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(dir, "bank-20261211-000000.xls"), "舊的");
+  fs.writeFileSync(path.join(dir, "bank-20261212-005546.xls"), workbookBuffer(bankRows(), "biff8"));
+  fs.writeFileSync(path.join(dir, "bank-20261212-005546.dump.txt"), "傾印");
+  fs.writeFileSync(path.join(dir, "pay-20261212-005546.xlsx"), workbookBuffer(payRows(), "xlsx"));
+  assert.equal(path.basename(latestDownload(dir, "bank")), "bank-20261212-005546.xls");
+  assert.equal(latestDownload(dir, "nothing"), null);
+  // 沒有 .env 也能跑（不需要登入資料）
+  const { status, stdout, stderr } = await runCli(["reports.mjs", "--verify", "--local"], {
+    TESTRITE_OUTPUT_DIR: tmp,
+    TESTRITE_ENV_FILE: path.join(tmp, "no-such.env"),
+    TESTRITE_BASE_URL: "http://127.0.0.1:9", // 不該連線
+  });
+  assert.equal(status, 0, `${stderr}\n${stdout}`);
+  assert.match(stdout, /沒有登入特力/);
+  assert.match(stdout, /✅ 2026-08-03：/);
+  assert.match(stdout, /202638W/);
+  assert.doesNotMatch(stdout, /唯讀保護/);
 });
 
 // ---- 整合測試 ----

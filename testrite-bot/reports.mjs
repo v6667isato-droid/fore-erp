@@ -9,6 +9,7 @@
 //   npm run reports                        預計匯款日期：上個月 1 日～本月 5 日；入帳年月：3 個月前～2 個月後
 //   npm run reports -- --only bank         只下載銀行電匯對帳單（pay：只下載應付帳款對帳單）
 //   npm run reports -- --bank-from 2026-08-01 --bank-to 2026-12-05 --ym-from 2026-06 --ym-to 2027-02
+//   npm run reports -- --verify --local    不登入特力，重新解析 output/reports/ 裡最新下載的檔案（改解析程式後重看結果用）
 import fs from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
@@ -110,10 +111,58 @@ export function formatPayReport(parsed) {
   return out.join("\n");
 }
 
+/** output/reports/ 裡最新的 bank-*.xls(x) 或 pay-*.xls(x)（檔名有時間，排序就是新舊） */
+export function latestDownload(outDir, key) {
+  const files = fs.existsSync(outDir) ? fs.readdirSync(outDir).filter((f) => new RegExp(`^${key}-\\d{8}-\\d{6}\\.xlsx?$`).test(f)).sort() : [];
+  return files.length ? path.join(outDir, files[files.length - 1]) : null;
+}
+
+/** 每一份報表的結果（下載資訊＋解析結果） */
+function formatResults(results, { verify, user }) {
+  const out = [];
+  for (const r of results) {
+    out.push("", `#### ${r.job.title}`);
+    if (r.error) {
+      out.push(`❌ ${r.error.name === "LoginError" ? r.error.message : redactText(r.error.message.split("\n")[0], { user })}`);
+      if (r.error.details) out.push(...r.error.details.split("\n").map((l) => `  ${redactText(l, { user })}`));
+      continue;
+    }
+    const s = r.saved;
+    if (s.conditions) out.push(`查詢條件：${Object.entries(s.conditions).map(([k, v]) => `${k} ${v}`).join("｜")}`);
+    if (s.queueRow) out.push(`我的報表：${s.queueRow.name}（${s.queueRow.status}）`);
+    out.push(`檔案：${path.basename(s.file)}（${r.workbook.type}，${s.size} bytes${s.suggestedFilename ? `，原檔名 ${s.suggestedFilename}` : ""}）`);
+    out.push(`工作表：${r.workbook.sheets.map((sh) => `${sh.name}（${sh.rows.length} 列）`).join("、")}`);
+    if (s.dialogs?.length) out.push(`跳出的訊息：${s.dialogs.join("；")}`);
+    for (const n of s.notes || []) out.push(`- ${n}`);
+    out.push(r.job.key === "bank" ? formatPayBank(r.parsed, { verify }) : formatPayReport(r.parsed));
+    if (r.dumpFile) out.push(`結構傾印（給人對照版面，含金額）：${path.relative(process.cwd(), r.dumpFile) || r.dumpFile}`);
+  }
+  return out;
+}
+
+/** --local：不登入，重新解析最新下載的檔案 */
+function runLocal(outDir, jobs, { verify }) {
+  const results = [];
+  for (const job of jobs) {
+    const file = latestDownload(outDir, job.key);
+    if (!file) {
+      results.push({ job, error: new Error(`output/reports/ 裡沒有 ${job.key}-*.xls 檔（先不加 --local 跑一次下載）`) });
+      continue;
+    }
+    const workbook = readWorkbook(file);
+    const parsed = job.key === "bank" ? parsePayBank(workbook) : parsePayReport(workbook);
+    results.push({ job, workbook, parsed, saved: { file, size: fs.statSync(file).size } });
+  }
+  const time = new Date().toLocaleString("zh-TW", { timeZone: "Asia/Taipei", hour12: false });
+  console.log([`特力報表解析（本機已下載的檔案，沒有登入特力；${time} 台北時間）`, ...formatResults(results, { verify, user: "" })].join("\n"));
+  if (results.some((r) => r.error)) process.exitCode = 1;
+}
+
 async function main() {
   const { values } = parseArgs({
     options: {
       verify: { type: "boolean", default: false },
+      local: { type: "boolean", default: false },
       only: { type: "string", default: "" },
       "bank-from": { type: "string" },
       "bank-to": { type: "string" },
@@ -134,7 +183,6 @@ async function main() {
   if (values["ym-from"]) ranges.ymFrom = parseYmArg(values["ym-from"], "--ym-from");
   if (values["ym-to"]) ranges.ymTo = parseYmArg(values["ym-to"], "--ym-to");
 
-  const config = getTestriteConfig();
   const outDir = path.join(process.env.TESTRITE_OUTPUT_DIR || path.join(BOT_DIR, "output"), "reports");
   fs.mkdirSync(outDir, { recursive: true, mode: 0o700 });
   const stamp = new Date().toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15);
@@ -142,6 +190,8 @@ async function main() {
     { key: "bank", action: "PayBankReport.action", title: "銀行電匯對帳單", fill: payBankConditions(ranges.bankFrom, ranges.bankTo) },
     { key: "pay", action: "PayReport.action", title: "應付帳款對帳單", fill: payReportConditions(ranges.ymFrom, ranges.ymTo) },
   ].filter((j) => !values.only || j.key === values.only);
+  if (values.local) return runLocal(outDir, jobs, { verify: values.verify });
+  const config = getTestriteConfig();
 
   const results = [];
   let guardInfo = { violations: [], allowed: new Map() };
@@ -185,23 +235,7 @@ async function main() {
     const out = [];
     const time = new Date().toLocaleString("zh-TW", { timeZone: "Asia/Taipei", hour12: false });
     out.push(`特力報表下載（${time} 台北時間）`);
-    for (const r of results) {
-      out.push("", `#### ${r.job.title}`);
-      if (r.error) {
-        out.push(`❌ ${r.error.name === "LoginError" ? r.error.message : redactText(r.error.message.split("\n")[0], { user: config.user })}`);
-        if (r.error.details) out.push(...r.error.details.split("\n").map((l) => `  ${redactText(l, { user: config.user })}`));
-        continue;
-      }
-      const s = r.saved;
-      out.push(`查詢條件：${Object.entries(s.conditions).map(([k, v]) => `${k} ${v}`).join("｜")}`);
-      out.push(`我的報表：${s.queueRow.name}（${s.queueRow.status}）`);
-      out.push(`檔案：${path.basename(s.file)}（${r.workbook.type}，${s.size} bytes，原檔名 ${s.suggestedFilename || "—"}）`);
-      out.push(`工作表：${r.workbook.sheets.map((sh) => `${sh.name}（${sh.rows.length} 列）`).join("、")}`);
-      if (s.dialogs.length) out.push(`跳出的訊息：${s.dialogs.join("；")}`);
-      for (const n of s.notes) out.push(`- ${n}`);
-      out.push(r.job.key === "bank" ? formatPayBank(r.parsed, { verify: values.verify }) : formatPayReport(r.parsed));
-      out.push(`結構傾印（給人對照版面，含金額）：${path.relative(process.cwd(), r.dumpFile) || r.dumpFile}`);
-    }
+    out.push(...formatResults(results, { verify: values.verify, user: config.user }));
     out.push("");
     const v = guardInfo.violations;
     out.push(`唯讀保護：${v.length ? `⚠️ 擋下 ${v.length} 個請求：${v.join("、")}` : "沒有擋下任何請求 ✅"}`);

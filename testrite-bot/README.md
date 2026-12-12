@@ -96,6 +96,7 @@ cd ~/fore-erp && git pull && cd testrite-bot && npm ci
 | `npm run daily-check` | 每日檢查正式跑：回填新訂單的 PO 號、寫入 `testrite_alerts`、推播新的異常 |
 | `npm run reports -- --verify` | 下載規格測試資料那段期間的電匯對帳單和應付帳款對帳單，和 8/3、10/1、12/1 三筆匯款比對 |
 | `npm run reports` | 下載電匯對帳單（預計匯款日期上個月 1 日～本月 5 日）和應付帳款對帳單（入帳年月 3 個月前～2 個月後） |
+| `npm run reports -- --verify --local` | 不登入特力，重新解析 `output/reports/` 裡最新下載的檔案（改了解析程式、或斷線沒看到結果時用） |
 | `npm run reports -- --only bank` | 只下載其中一份（`bank` 電匯對帳單、`pay` 應付帳款對帳單） |
 
 ## 每日檢查（第 4 步）
@@ -130,6 +131,8 @@ cd ~/fore-erp && git pull && cd testrite-bot && npm ci
   報表格式（圖示）｜報表內容（「未點選／已點選」連結，點它下載）｜報表狀態｜完成時間。
   程式用「報表名稱＋列印日期時間＋報表說明」分辨哪一份是這次產生的。
 - 執行時每一步的進度印在畫面上（前面有台北時間），最後才印出解析結果。
+- SSH 可能斷線，手動跑時建議放背景、輸出寫進檔案（`output/` 不進 git）：
+  `umask 077 && nohup npm run reports -- --verify > output/reports-run.log 2>&1 &`，再用 `tail -f output/reports-run.log` 看。
 - 下載的檔案、結構傾印（`*.dump.txt`，給人對照版面）存在 `output/reports/`，權限 600，含金額，只留在主機上。
 - 讀 Excel 用 `xlsx` 0.18.5（npm 上最後一版）。這版有兩個已知問題，都要讀「刻意做壞的檔案」才會發生；
   我們只讀特力網站下載的報表，所以先用這版。`npm audit` 會顯示警告。
