@@ -82,26 +82,36 @@ export function createErpClient({ url, key, fetchImpl = fetch }) {
     selectIn,
     insert: (table, rows) => request("POST", table, { body: rows, prefer: "return=representation" }),
     update: (table, query, patch) => request("PATCH", table, { query, body: patch, prefer: "return=representation" }),
+    remove: (table, query) => request("DELETE", table, { query, prefer: "return=representation" }),
   };
 }
 
 export const HOLA_CHANNEL_NAME = "Hola";
 
-/**
- * 讀 ERP 的 Hola 訂單（含已刪除的，比對特力資料用得到）和每張訂單的商品名稱。
- * 回傳 [{ id, order_number, status, shipped_date, deleted_at, internal_notes, external_po_number, items: [名稱] }]
- */
-export async function loadHolaOrders(erp) {
+/** Hola 通路的 id（channels.name = 'Hola'） */
+export async function loadHolaChannelId(erp) {
   const channels = await erp.selectAll("channels", { select: "id", name: `eq.${HOLA_CHANNEL_NAME}`, order: "id" });
   if (!channels.length) throw new ErpError(`ERP 找不到名稱是「${HOLA_CHANNEL_NAME}」的通路`);
-  const customers = await erp.selectIn("customers", "channel_id", channels.map((c) => c.id), { select: "id", order: "id" });
+  if (channels.length > 1) throw new ErpError(`ERP 有 ${channels.length} 個名稱是「${HOLA_CHANNEL_NAME}」的通路，不知道用哪一個`);
+  return channels[0].id;
+}
+
+/**
+ * 讀 ERP 的 Hola 訂單（含已刪除的，比對特力資料用得到）和每張訂單的商品名稱。
+ * 回傳 [{ id, order_number, status, payment_status, shipped_date, deleted_at, internal_notes, external_po_number,
+ *        items: [名稱], channel_total }]
+ * channel_total：給 HOLA 的含稅金額（channel_unit_price × 數量 加總）；有商品沒填通路價就是 null
+ */
+export async function loadHolaOrders(erp) {
+  const channelId = await loadHolaChannelId(erp);
+  const customers = await erp.selectIn("customers", "channel_id", [channelId], { select: "id", order: "id" });
   if (!customers.length) return [];
   const orders = await erp.selectIn("orders", "customer_id", customers.map((c) => c.id), {
-    select: "id,order_number,status,shipped_date,deleted_at,internal_notes,external_po_number",
+    select: "id,order_number,status,payment_status,shipped_date,deleted_at,internal_notes,external_po_number",
     order: "id",
   });
   const items = await erp.selectIn("order_items", "order_id", orders.map((o) => o.id), {
-    select: "order_id,custom_name,variant_id,line_order",
+    select: "order_id,custom_name,variant_id,line_order,quantity,channel_unit_price",
     order: "id",
   });
   const variants = await erp.selectIn("product_variants", "id", items.map((i) => i.variant_id), {
@@ -115,14 +125,84 @@ export async function loadHolaOrders(erp) {
   const seriesName = new Map(series.map((s) => [s.id, s.series_name]));
   const variantName = new Map(variants.map((v) => [v.id, seriesName.get(v.series_id) || ""]));
   const itemsByOrder = new Map();
+  const totalByOrder = new Map();
   for (const item of [...items].sort((a, b) => (a.line_order ?? 0) - (b.line_order ?? 0))) {
     const name = item.custom_name || variantName.get(item.variant_id) || "";
     if (!itemsByOrder.has(item.order_id)) itemsByOrder.set(item.order_id, []);
     if (name) itemsByOrder.get(item.order_id).push(name);
+    const price = item.channel_unit_price === null || item.channel_unit_price === undefined ? null : Number(item.channel_unit_price);
+    const prev = totalByOrder.has(item.order_id) ? totalByOrder.get(item.order_id) : 0;
+    totalByOrder.set(item.order_id, prev === null || price === null ? null : prev + Math.round(price * Number(item.quantity ?? 1)));
   }
   return orders
-    .map((o) => ({ ...o, items: itemsByOrder.get(o.id) || [] }))
+    .map((o) => ({ ...o, items: itemsByOrder.get(o.id) || [], channel_total: totalByOrder.has(o.id) ? totalByOrder.get(o.id) : null }))
     .sort((a, b) => a.order_number.localeCompare(b.order_number));
+}
+
+/**
+ * 之前建立過的特力對帳單（external_ref 是「testrite:…」）和裡面的貨款：
+ * { statements: [{ id, external_ref, statement_month, paid_date, status, created_at }], goodsByPo: Map<PO, 已收金額> }
+ */
+export async function loadTestriteStatements(erp, channelId) {
+  const statements = await erp.selectAll("channel_statements", {
+    select: "id,external_ref,statement_month,paid_date,status,created_at",
+    channel_id: `eq.${channelId}`,
+    external_ref: "like.testrite:*",
+    order: "id",
+  });
+  const lines = await erp.selectIn("channel_statement_lines", "statement_id", statements.map((s) => s.id), {
+    select: "statement_id,external_ref,amount",
+    line_type: "eq.goods",
+    order: "id",
+  });
+  const goodsByPo = new Map();
+  for (const l of lines) if (l.external_ref) goodsByPo.set(l.external_ref, (goodsByPo.get(l.external_ref) || 0) + Number(l.amount));
+  return { statements, goodsByPo };
+}
+
+/**
+ * 寫入一筆特力對帳單和明細。明細寫失敗就把剛建立的對帳單刪掉（和謝木木的產生對帳單一樣），不留半套資料。
+ * 同一筆匯款已經有了（external_ref 唯一鍵衝突）回傳 { existed: true }。
+ */
+export async function saveStatement(erp, channelId, built, notes) {
+  let statement;
+  try {
+    [statement] = await erp.insert("channel_statements", [
+      {
+        channel_id: channelId,
+        statement_month: built.statement_month,
+        status: built.status,
+        total_amount: built.total_amount,
+        paid_amount: built.paid_amount,
+        paid_date: built.remit_date,
+        notes,
+        external_ref: built.external_ref,
+      },
+    ]);
+  } catch (error) {
+    if (/HTTP 409|duplicate key/.test(error.message)) return { existed: true };
+    throw error;
+  }
+  try {
+    await erp.insert(
+      "channel_statement_lines",
+      built.lines.map((l) => ({ statement_id: statement.id, ...l })),
+    );
+  } catch (error) {
+    await erp.remove("channel_statements", { id: `eq.${statement.id}`, select: "id" }).catch(() => {});
+    throw error;
+  }
+  return { id: statement.id, existed: false };
+}
+
+/** 訂單標記「已結清」（只改 payment_status，和謝木木的登錄收款一樣）。呼叫端已經排除已結清的訂單 */
+export async function markOrdersPaid(erp, orderIds) {
+  const done = [];
+  for (const part of chunks(orderIds)) {
+    const rows = await erp.update("orders", { id: inList(part), select: "id" }, { payment_status: "已結清" });
+    done.push(...rows.map((r) => r.id));
+  }
+  return done;
 }
 
 /** 回填一張訂單的 PO 號；只在欄位還是空的時候寫，回傳是否真的寫入 */

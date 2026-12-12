@@ -41,10 +41,12 @@
 | `lib/pay-bank.mjs` | 銀行電匯對帳單解析（依匯款日期分組）、和規格測試資料比對 |
 | `lib/pay-report.mjs` | 應付帳款對帳單解析：找未達交貨率扣款和它的營業稅 |
 | `lib/weekly-rate.mjs` | 每週到貨率暨延誤交貨扣款明細表解析、扣款對 PO、特力週別換算 |
+| `lib/monthly.mjs` | 每月對帳的判斷邏輯：一筆匯款 → 對帳單＋明細、驗算、要標記收款的訂單、月結摘要 |
 | `recon.mjs` | 第 1 步：選單偵察（`npm run recon`） |
 | `po-status.mjs` | 第 2 步：訂單狀態查詢爬蟲（`npm run po-status`） |
 | `daily-check.mjs` | 第 4 步：每日異常檢查（`npm run daily-check`） |
 | `reports.mjs` | 第 5 步：下載並解析電匯對帳單、應付帳款對帳單、到貨率明細表（`npm run reports`） |
+| `monthly.mjs` | 第 6 步：每月對帳，寫入 `channel_statements`、標記收款、推月結摘要（`npm run monthly`） |
 | `test/` | 單元測試＋模擬特力站、模擬 ERP／Telegram 的整合測試（`npm test`） |
 
 ## 在 fore-bot 主機上安裝（第一次）
@@ -103,6 +105,10 @@ cd ~/fore-erp && git pull && cd testrite-bot && npm ci
 | `npm run reports -- --only bank` | 只下載其中一份（`bank` 電匯對帳單、`pay` 應付帳款對帳單） |
 | `npm run reports -- --only weekly --verify` | 只下載每週到貨率暨延誤交貨扣款明細表（第 38～48 週），並用應付帳款對帳單的扣款對 PO |
 | `npm run reports -- --only weekly --weeks 2026-38~2026-48` | 指定週別；不加 `--weeks` 是最近 10 週 |
+| `npm run monthly -- --dry-run` | 每月對帳試跑：下載電匯對帳單（預計匯款日期上個月 1 日～本月 5 日）、驗算，印出會建立的對帳單和 Telegram，**不寫 ERP、不推播** |
+| `npm run monthly` | 每月對帳正式跑：建立對帳單、標記收款、推月結摘要 |
+| `npm run monthly -- --from 2026-08-01 --to 2026-12-05` | 指定預計匯款日期（補建以前的匯款）；建立過的匯款會略過 |
+| `npm run monthly -- --po-months 24` | 訂單狀態查 24 個月（預設 18）；要驗算比較舊的交易費時用 |
 
 ## 每日檢查（第 4 步）
 
@@ -160,6 +166,47 @@ cd ~/fore-erp && git pull && cd testrite-bot && npm ci
 - 下載的檔案、結構傾印（`*.dump.txt`，給人對照版面）存在 `output/reports/`，權限 600，含金額，只留在主機上。
 - 讀 Excel 用 `xlsx` 0.18.5（npm 上最後一版）。這版有兩個已知問題，都要讀「刻意做壞的檔案」才會發生；
   我們只讀特力網站下載的報表，所以先用這版。`npm audit` 會顯示警告。
+
+## 每月對帳（第 6 步）
+
+每月 5 日跑（排程在第 8 步）。特力的匯款在月底或月初入帳，到 5 日上個月的匯款都到帳了，所以直接記成已收款。
+
+1. 下載銀行電匯對帳單（預計匯款日期上個月 1 日～本月 5 日），依匯款日期分組，一筆匯款建立一筆對帳單。
+2. **不重複：** 對帳單的 `external_ref` 是「`testrite:匯款日期:電匯單總計`」（資料庫有唯一鍵）。
+   ERP 已經有的匯款直接略過；全部都建立過就不查訂單狀態、不推播。
+3. `channel_statements`（通路 Hola）：`statement_month` 貨款的入帳年月、`total_amount` 應付（貨款合計）、
+   `paid_amount` 實收（電匯單總計 − 匯費 10）、`paid_date` 匯款日期、`status`「已收款」或「異常」、
+   `notes` 驗算結果。
+4. `channel_statement_lines`：
+   | line_type | 內容 | external_ref |
+   |---|---|---|
+   | `goods` | 貨款，用 PO 對 `orders.external_po_number` 填 `order_id` | PO 號 |
+   | `platform_fee` | 平台交易費代扣，說明保留原文 | `平台交易費:2026-09` |
+   | `setup_fee` | 設定費（電匯單看不出來，用規格核對過的 2026/01 3,150、2025/11 263 從交易費拆出來） | 同上 |
+   | `delivery_penalty` | 未達交貨率扣款和它的營業稅；每日檢查對到 PO 的會填 `order_id` | `折讓單號:202638W P02`（和 `testrite_alerts` 一樣） |
+   | `penalty_refund` | 扣款後又以折讓退回（金額是正的） | 同上 |
+   | `adjustment` | 看不懂的行（照列，輸出會提醒） | 折讓單號 |
+   | `remit_fee` | 匯費 −10（電匯單上沒有，銀行從匯款扣） | — |
+5. **驗算**，任何一項沒過就標「異常」，Telegram 逐項列出：
+   - 應付 − 扣款 − 匯費 ＝ 實收（明細加總要等於電匯單總計）
+   - 每月交易費 ＝ 那個月**驗收**的淨進貨（未稅，從訂單狀態查詢加總）× 1.5% × 1.05，誤差 ±1。
+     用 2026/08/03 那筆匯款的 2025/12（330,575 → 5,207）、2026/01（20,514 → 323）對過。
+     訂單狀態查下單日期 18 個月內，起點 6 個月以後的月份才驗算（更早的驗收可能沒查到），更早的列「沒有驗算」。
+   - 貨款 ＝ ERP 訂單的 `channel_unit_price × 數量`（含稅）；ERP 找不到訂單也算沒過（第 7 步的頁面可以手動配對）。
+6. **標記收款：** 對到的訂單 `payment_status` 改成「已結清」（和謝木木的登錄收款一樣，只改這個欄位）。
+   已經是已結清的不動；收到的貨款（含之前的匯款）不到 ERP 金額的 98%，當作分批驗收，先不標。
+   驗算沒過也照樣標記（錢已經收到了），異常的地方在對帳單和 Telegram 看。
+7. **Telegram 月結摘要**（一筆匯款一段）：
+   ```
+   📊 特力月結（12/01 匯款）
+   應付 51,481 ｜實收 50,124
+   扣款：交易費 −1,347、匯費 −10
+   2 張訂單已標記收款 ✅
+   ```
+   整段期間電匯單沒有任何匯款也會推一則，提醒確認特力是否延後付款；失敗時推「❌ 特力月結失敗」。
+- 和謝木木共用同一組表，但邏輯都在 `monthly.mjs`／`lib/monthly.mjs`。特力的明細是 `goods` 等類型，
+  謝木木產生對帳單時找的是 `order` 類型的明細，互不影響。
+- 完整結果存成 `output/monthly-*.json`（權限 600），下載的電匯對帳單存在 `output/reports/`。
 
 ## 之後要做（8 個步驟完成後）
 

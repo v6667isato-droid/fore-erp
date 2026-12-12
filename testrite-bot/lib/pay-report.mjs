@@ -34,6 +34,12 @@ function readFooter(row) {
  * }}
  *   line：{ row, store, invoice_no, invoice_date, description, po, receipt_date, terms, amount, line_type }
  */
+/** 扣款說明裡的單號：「202638W P02 未達交貨率扣款」→ { ref: "202638W", refFull: "202638W P02" }（每月對帳也用） */
+export function penaltyRef(description) {
+  const m = String(description || "").match(REF_IN_TEXT);
+  return m ? { ref: m[1], refFull: m[2] ? `${m[1]} ${m[2]}` : m[1] } : { ref: null, refFull: null };
+}
+
 export function parsePayReport({ sheets }) {
   const blocks = [];
   const notes = [];
@@ -98,13 +104,12 @@ export function parsePayReport({ sheets }) {
       const taxLine = block.lines
         .slice(i + 1, i + 4)
         .find((l) => TAX.test(l.description || "") && (!line.invoice_no || !l.invoice_no || l.invoice_no === line.invoice_no));
-      const m = (line.description || "").match(REF_IN_TEXT);
-      const refFull = m ? (m[2] ? `${m[1]} ${m[2]}` : m[1]) : null;
+      const { ref, refFull } = penaltyRef(line.description);
       penalties.push({
         key: `${line.invoice_no || block.ym}:${refFull || `${line.description}:${line.amount}`}`,
-        ref: m ? m[1] : null,
+        ref,
         refFull,
-        hasRef: Boolean(m),
+        hasRef: Boolean(ref),
         doc_no: line.invoice_no,
         doc_date: line.invoice_date,
         description: line.description,

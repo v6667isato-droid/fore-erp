@@ -12,6 +12,7 @@
     "po-status": "node po-status.mjs",
     "daily-check": "node daily-check.mjs",
     "reports": "node reports.mjs",
+    "monthly": "node monthly.mjs",
     "test": "node --test test/*.test.mjs"
   },
   "dependencies": {

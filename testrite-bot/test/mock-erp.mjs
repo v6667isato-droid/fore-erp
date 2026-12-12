@@ -1,4 +1,4 @@
-// 測試用：模擬 Supabase PostgREST（每日檢查用到的那幾種查詢）和 Telegram Bot API。
+// 測試用：模擬 Supabase PostgREST（每日檢查、每月對帳用到的那幾種查詢）和 Telegram Bot API。
 // 資料都在記憶體裡，測試可以直接看 tables 和 telegram.messages。
 import http from "node:http";
 import { randomUUID } from "node:crypto";
@@ -27,6 +27,10 @@ function matches(row, column, expr) {
       return str !== null && parseIn(arg).includes(str);
     case "gte":
       return str !== null && str >= arg;
+    case "like": {
+      const re = new RegExp(`^${arg.split("*").map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`);
+      return str !== null && re.test(str);
+    }
     default:
       throw new Error(`模擬 ERP 不支援的條件：${expr}`);
   }
@@ -48,6 +52,8 @@ export async function startMockErp({ tables = {}, key = "test-service-key", toke
     product_variants: [],
     product_series: [],
     testrite_alerts: [],
+    channel_statements: [],
+    channel_statement_lines: [],
     ...structuredClone(tables),
   };
   const telegram = { messages: [], fail: false };
@@ -116,10 +122,24 @@ export async function startMockErp({ tables = {}, key = "test-service-key", toke
           );
           if (dup) return send(409, { message: "duplicate key value violates unique constraint" });
         }
+        if (table === "channel_statements") {
+          // 和資料庫一樣：同一個通路的 external_ref 不能重複
+          const dup = row.external_ref && db.channel_statements.some((x) => x.channel_id === row.channel_id && x.external_ref === row.external_ref);
+          if (dup) return send(409, { message: "duplicate key value violates unique constraint \"channel_statements_external_ref_uniq\"" });
+        }
+        if (table === "channel_statement_lines" && !db.channel_statements.some((x) => x.id === row.statement_id)) {
+          return send(409, { message: "insert or update on table violates foreign key constraint" });
+        }
         db[table].push(row);
         inserted.push(row);
       }
       return send(201, inserted);
+    }
+    if (req.method === "DELETE") {
+      const rows = filtered();
+      db[table] = db[table].filter((row) => !rows.includes(row));
+      if (table === "channel_statements") db.channel_statement_lines = db.channel_statement_lines.filter((l) => !rows.some((r) => r.id === l.statement_id));
+      return send(200, rows.map((r) => pick(r, select)));
     }
     return send(405, { message: "不支援的方法" });
   });
