@@ -68,7 +68,7 @@ test("網址遮蔽：去掉 query 和 jsessionid，保留 hash 路由", () => {
 });
 
 test("文字遮蔽：帳號、金額、token", () => {
-  assert.equal(redactText("  歡迎  TLW148547  ", { user: "TLW148547" }), "歡迎 <帳號>");
+  assert.equal(redactText("  歡迎  TLW000000  ", { user: "TLW000000" }), "歡迎 <帳號>");
   assert.equal(redactText("應付 51,481 實收 -13,223.5"), "應付 <金額> 實收 <金額>");
   assert.equal(redactText("token=abcdefghijklmnopqrstuvwxyz0123456789"), "token=<token>");
   // 年份、週次、PO 號這類沒有千分位的數字不遮
