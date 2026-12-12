@@ -6,9 +6,9 @@
 //   external_ref「testrite:匯款日期:電匯單總計」（同一筆匯款只建立一次）。
 // 驗算，任何一項不過就標「異常」：
 //   1. 應付 − 扣款 − 匯費 ＝ 實收（明細加總要等於電匯單總計）
-//   2. 每月交易費 ＝ 那個月驗收的淨進貨（未稅）× 1.5% × 1.05，誤差 ±1
-//      （用 2026/08/03 那筆匯款的 2025/12、2026/01 交易費對過：照驗收日期分月、整月加總後再四捨五入）
-//   3. 貨款 ＝ ERP 訂單的 channel_unit_price × 數量（含稅）
+//   2. 每月交易費 ＝ 那一期驗收的淨進貨（未稅）× 1.5% × 1.05，整期加總後四捨五入，誤差 ±1
+//      一期是「上個月 25 日之後 ～ 這個月 25 日」，12 月結到月底（見 feePeriod）
+//   3. 貨款 ＝ ERP 訂單的 channel_unit_price × 數量（含稅）；ERP 上線前驗收的 PO 沒有訂單，不核對
 // 對到的 ERP 訂單標記「已結清」（和謝木木的登錄收款一樣只改 payment_status）；
 // 收到的貨款不到 ERP 金額的 98%（分批驗收）先不標，等收齊。
 import { penaltyRef } from "./pay-report.mjs";
@@ -19,6 +19,17 @@ export const FEE_RATE = 0.015 * 1.05;
 export const PAID_RATIO = 0.98;
 /** 交易費驗算：驗收月份要比訂單狀態查詢的起點晚幾個月，才算資料齊（訂單下單後幾個月才驗收） */
 export const FEE_COVERAGE_LAG_MONTHS = 6;
+
+/**
+ * 交易費每月幾日結帳（照驗收日期）。2026/08～12/01 三筆匯款、2025/12～2026/10 共 9 個月的交易費反推：
+ * 2/27、6/29、7/27、10/28、10/29 驗收的都算到下個月，5/18 算當月，所以結帳日在 18～26 日之間，先用 25 日；
+ * 不過 2025/12/25～12/29 驗收的算在 12 月，看起來 12 月是年底結帳到月底（2026/12 的交易費出來再確認）。
+ * 發票日期分月對不上（12 月驗收的發票開在 3/23，交易費還是算 12 月），所以不是照發票。
+ */
+export const FEE_CUTOFF_DAY = 25;
+
+/** ERP 第一張訂單的日期：在這之前驗收的 PO，ERP 本來就沒有訂單 */
+export const ERP_START_DATE = "2026-03-16";
 
 /** 電匯單看不出設定費：規格附的測試資料（Patrick 人工核對過）。key 是交易費的月份 */
 export const SETUP_FEES = { "2026-01": 3_150, "2025-11": 263 };
@@ -71,19 +82,34 @@ export function monthlyReceipts(poRows) {
 }
 
 /**
- * 交易費對不上時找月份的切法：假設特力每月 N 日結帳，
- * M 月的交易費算「上個月 N 日之後 ～ M 月 N 日」的驗收，回傳算得出這筆交易費的 N（1～31，31＝整個月）。
+ * M 月交易費算哪一段驗收：上個月 day 日之後 ～ M 月 day 日；12 月結到月底，所以 1 月從 1 日開始。
+ * @returns {{ from: string, to: string, label: string }}  from 不含、to 含（YYYY-MM-DD 字串比較）
+ */
+export function feePeriod(ym, day = FEE_CUTOFF_DAY) {
+  const prev = addYm(ym, -1);
+  const month = Number(ym.slice(5, 7));
+  const dd = String(day).padStart(2, "0");
+  const fullStart = month === 1 || day >= 31;
+  const from = fullStart ? `${prev}-31` : `${prev}-${dd}`;
+  const to = month === 12 || day >= 31 ? `${ym}-31` : `${ym}-${dd}`;
+  const start = fullStart ? `${ym}-01` : `${prev}-${String(day + 1).padStart(2, "0")}`;
+  const end = month === 12 ? "12/31" : day >= 31 ? "月底" : mmdd(to);
+  return { from, to, label: `${mmdd(start)}～${end}` };
+}
+
+const allReceipts = (receipts) => [...receipts.values()].flatMap((m) => m.receipts);
+const sumUntaxed = (list) => list.reduce((s, r) => s + r.untaxed, 0);
+
+/**
+ * 交易費對不上時找結帳日：回傳算得出這筆交易費的結帳日 day（1～31，31＝整個月），12 月一樣結到月底。
  * 只是給人判斷用的線索，不影響驗算結果。
  */
 export function feeCutoffs(receipts, ym, fee) {
-  const all = [...receipts.values()].flatMap((m) => m.receipts);
-  const prev = addYm(ym, -1);
+  const all = allReceipts(receipts);
   const out = [];
   for (let day = 1; day <= 31; day += 1) {
-    const dd = String(day).padStart(2, "0");
-    const from = `${prev}-${dd}`; // 不含
-    const to = `${ym}-${dd}`; // 含
-    const untaxed = all.filter((r) => r.date > from && r.date <= to).reduce((s, r) => s + r.untaxed, 0);
+    const { from, to } = feePeriod(ym, day);
+    const untaxed = sumUntaxed(all.filter((r) => r.date > from && r.date <= to));
     if (Math.abs(Math.round(untaxed * FEE_RATE) - fee) <= 1) out.push(day);
   }
   return out;
@@ -204,14 +230,25 @@ export function buildStatement(remittance, { orders = [], receipts = null, cover
       checks.push({ name, ok: null, detail: `扣 ${fmt(-f.amount)}，沒有驗算（${why}）` });
       continue;
     }
-    const month = receipts.get(f.ym) || { untaxed: 0, receipts: [] };
-    const expected = Math.round(month.untaxed * FEE_RATE);
+    const period = feePeriod(f.ym);
+    const all = allReceipts(receipts);
+    const counted = all.filter((r) => r.date > period.from && r.date <= period.to);
+    const untaxed = sumUntaxed(counted);
+    const expected = Math.round(untaxed * FEE_RATE);
     const ok = Math.abs(-f.amount - expected) <= 1;
-    const basis = `${ymSlash(f.ym)} 驗收淨進貨 ${fmt(month.untaxed)}（${month.receipts.length} 張）× 1.5% × 1.05 ＝ ${fmt(expected)}`;
-    const check = { name, ok, detail: `扣 ${fmt(-f.amount)}；${basis}`, receipts: month.receipts };
-    if (!ok) check.cutoffs = feeCutoffs(receipts, f.ym, -f.amount);
+    const basis = `${period.label} 驗收淨進貨 ${fmt(untaxed)}（${counted.length} 張）× 1.5% × 1.05 ＝ ${fmt(expected)}`;
+    const check = { name, ok, detail: `扣 ${fmt(-f.amount)}；${basis}` };
+    if (!ok) {
+      // 對不上：列出上個月初到這個月底的驗收（標出有沒有算進這期），並試別的結帳日
+      const prevStart = `${addYm(f.ym, -1)}-01`;
+      check.receipts = all
+        .filter((r) => r.date >= prevStart && r.date <= `${f.ym}-31`)
+        .map((r) => ({ ...r, counted: counted.includes(r) }))
+        .sort((a, b) => a.date.localeCompare(b.date));
+      check.cutoffs = feeCutoffs(receipts, f.ym, -f.amount);
+      problems.push(`交易費 ${ymSlash(f.ym)} 扣 ${fmt(-f.amount)}，照 ${period.label} 的驗收算應該是 ${fmt(expected)}（淨進貨 ${fmt(untaxed)}）`);
+    }
     checks.push(check);
-    if (!ok) problems.push(`交易費 ${ymSlash(f.ym)} 扣 ${fmt(-f.amount)}，照驗收算應該是 ${fmt(expected)}（淨進貨 ${fmt(month.untaxed)}）`);
   }
 
   // ---- 驗算 3：貨款 ＝ ERP，順便決定哪些訂單標記收款 ----
@@ -219,10 +256,21 @@ export function buildStatement(remittance, { orders = [], receipts = null, cover
   const alreadyPaid = [];
   const partial = [];
   const goodsByPo = new Map();
-  for (const l of goods) goodsByPo.set(l.po, (goodsByPo.get(l.po) || 0) + l.amount);
+  const receiptByPo = new Map();
+  for (const l of goods) {
+    goodsByPo.set(l.po, (goodsByPo.get(l.po) || 0) + l.amount);
+    if (l.receipt_date && !(receiptByPo.get(l.po) <= l.receipt_date)) receiptByPo.set(l.po, l.receipt_date);
+  }
+  const beforeErp = [];
   for (const [po, amount] of goodsByPo) {
     const order = byPo.get(po);
     const name = `貨款 PO ${po}`;
+    const receiptDate = receiptByPo.get(po);
+    if (!order && receiptDate && receiptDate < ERP_START_DATE) {
+      checks.push({ name, ok: null, detail: `${fmt(amount)}，${receiptDate.replaceAll("-", "/")} 驗收，在 ERP 上線前，ERP 沒有這張訂單，不核對` });
+      beforeErp.push(po);
+      continue;
+    }
     if (!order) {
       checks.push({ name, ok: false, detail: `${fmt(amount)}，ERP 找不到這張訂單` });
       problems.push(`PO ${po} 貨款 ${fmt(amount)}，ERP 找不到訂單（到「特力對帳」手動配對）`);
@@ -245,6 +293,7 @@ export function buildStatement(remittance, { orders = [], receipts = null, cover
     else if (order.channel_total && received < order.channel_total * PAID_RATIO) partial.push(entry);
     else paidOrders.push(entry);
   }
+  if (beforeErp.length) notes.push(`${beforeErp.length} 張 PO 在 ERP 上線（${ERP_START_DATE.replaceAll("-", "/")}）前驗收，ERP 沒有訂單，貨款不核對：${beforeErp.join("、")}`);
   for (const p of partial) notes.push(`PO ${p.po}（${p.order_number}）只收到 ${fmt(p.received)}／${fmt(p.erp)}，可能是分批驗收，先不標記已結清`);
 
   const statementMonth = mostCommon(goods.map((l) => l.ym)) || remittance.remit_date?.slice(0, 7) || null;

@@ -13,6 +13,7 @@ import {
   buildStatement,
   deductionSummary,
   feeCutoffs,
+  feePeriod,
   formatMonthlyTelegram,
   monthlyReceipts,
   statementNotes,
@@ -94,14 +95,14 @@ test("貨款和 ERP 不同、ERP 找不到、交易費不對 → 異常；已結
   const b = buildStatement(byDate("2026-12-01"), { orders, receipts: wrongFees, coverageFrom: "2025-12" });
   assert.equal(b.status, "異常");
   assert.deepEqual(b.problems, [
-    "交易費 2026/09 扣 898，照驗收算應該是 449（淨進貨 28,515）",
+    "交易費 2026/09 扣 898，照 08/26～09/25 的驗收算應該是 449（淨進貨 28,515）",
     "PO 1053334597 貨款 29,941，ERP 30,000（差 −59）",
   ]);
   // 差 59 元還是算收齊（≥ 98%），標記已結清；本來就已結清的不重標
   assert.deepEqual([b.paidOrders.map((p) => p.po), b.alreadyPaid.map((p) => p.po)], [["1053334597"], ["1053334678"]]);
   assert.match(
     formatMonthlyTelegram([b], { range: {}, remittanceCount: 1 }),
-    /1 張訂單已標記收款 ✅\n⚠️ 驗算沒過，對帳單標為「異常」：\n- 交易費 2026\/09 扣 898，照驗收算應該是 449（淨進貨 28,515）\n- PO 1053334597 貨款 29,941，ERP 30,000（差 −59）$/,
+    /1 張訂單已標記收款 ✅\n⚠️ 驗算沒過，對帳單標為「異常」：\n- 交易費 2026\/09 扣 898，照 08\/26～09\/25 的驗收算應該是 449（淨進貨 28,515）\n- PO 1053334597 貨款 29,941，ERP 30,000（差 −59）$/,
   );
 
   // ERP 沒有這張、分批驗收（只收到一部分）
@@ -121,28 +122,51 @@ test("貨款和 ERP 不同、ERP 找不到、交易費不對 → 異常；已結
   assert.deepEqual(d.paidOrders.map((p) => p.po), ["1053334678", "1053334597"]);
 });
 
-test("交易費對不上：列出那個月的驗收，並試每月 N 日結帳的切法", () => {
-  // 10 月驗收 94,630，交易費只扣 449（＝ 28,515）：10/28 那張像是算到下個月
-  const receipts = monthlyReceipts([
-    poRow("1300000001", "RC1", "2026-09-03", 57_030),
-    poRow("1300000003", "RC3", "2026-10-08", 28_515),
-    poRow("1300000005", "RC5", "2026-10-28", 66_115),
-  ]);
-  assert.deepEqual(feeCutoffs(receipts, "2026-10", 449), [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27]);
-  assert.deepEqual(feeCutoffs(receipts, "2026-10", 5_000), []);
+test("交易費照驗收日期每月 25 日結帳分期，12 月結到月底；對不上時列出前後的驗收並試別的結帳日", () => {
+  assert.deepEqual(feePeriod("2026-10"), { from: "2026-09-25", to: "2026-10-25", label: "09/26～10/25" });
+  assert.deepEqual(feePeriod("2026-01"), { from: "2025-12-31", to: "2026-01-25", label: "01/01～01/25" });
+  assert.deepEqual(feePeriod("2025-12"), { from: "2025-11-25", to: "2025-12-31", label: "11/26～12/31" });
+  assert.deepEqual(feePeriod("2026-10", 31), { from: "2026-09-31", to: "2026-10-31", label: "10/01～月底" });
+
+  // 10 月驗收 94,630，交易費只扣 449：10/28、10/29 驗收的算到 11 月
   const orders = [order("678", "1053334678", 21_540), order("597", "1053334597", 29_941)];
+  const real = monthlyReceipts([
+    poRow("1300000001", "RC1", "2026-09-03", 57_030),
+    poRow("1300000003", "RC3", "2026-10-06", 28_515),
+    poRow("1300000005", "RC5", "2026-10-28", 45_601),
+    poRow("1300000006", "RC6", "2026-10-29", 20_514),
+  ]);
+  const ok = buildStatement(byDate("2026-12-01"), { orders, receipts: real, coverageFrom: "2025-12" });
+  assert.equal(ok.status, "已收款", JSON.stringify(ok.problems));
+  assert.match(ok.checks.find((c) => c.name === "交易費 2026/10").detail, /^扣 449；09\/26～10\/25 驗收淨進貨 28,515（1 張）× 1\.5% × 1\.05 ＝ 449$/);
+  assert.equal(ok.checks.find((c) => c.name === "交易費 2026/10").receipts, undefined);
+
+  // 10/20 多一張驗收 → 應該扣 1,490 卻只扣 449
+  const receipts = monthlyReceipts([...real.values()].flatMap((m) => m.receipts).map((r) => poRow(r.po, r.receipt_no, r.date, r.untaxed)).concat(poRow("1300000007", "RC7", "2026-10-20", 66_115)));
+  assert.deepEqual(feeCutoffs(receipts, "2026-10", 449), [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]);
+  assert.deepEqual(feeCutoffs(receipts, "2026-10", 5_000), []);
   const b = buildStatement(byDate("2026-12-01"), { orders, receipts, coverageFrom: "2025-12" });
-  assert.deepEqual(b.problems, ["交易費 2026/10 扣 449，照驗收算應該是 1,490（淨進貨 94,630）"]);
+  assert.deepEqual(b.problems, ["交易費 2026/10 扣 449，照 09/26～10/25 的驗收算應該是 1,490（淨進貨 94,630）"]);
   const text = formatMonthlyReport(
     { range: { from: "2026-11-01", to: "2026-12-05" }, remittances: 1, created: [{ ...b, saved: "dry_run" }], skipped: [], orders, po: null, telegram: { status: "none" }, notes: [] },
     { dryRun: true },
   );
   assert.match(
     text,
-    /❌ 交易費 2026\/10：扣 449；2026\/10 驗收淨進貨 94,630（2 張）× 1\.5% × 1\.05 ＝ 1,490\n {6}驗收 2026\/10\/08｜PO 1300000003｜未稅 28,515\n {6}驗收 2026\/10\/28｜PO 1300000005｜未稅 66,115\n {6}改成每月 N 日結帳（上個月 N 日之後～這個月 N 日），N ＝ 8、9、.*、27 就對得上\n/,
+    new RegExp(
+      [
+        "❌ 交易費 2026/10：扣 449；09/26～10/25 驗收淨進貨 94,630（2 張）× 1\\.5% × 1\\.05 ＝ 1,490",
+        " {6}· 驗收 2026/09/03｜PO 1300000001｜未稅 57,030",
+        " {6}✓ 驗收 2026/10/06｜PO 1300000003｜未稅 28,515",
+        " {6}✓ 驗收 2026/10/20｜PO 1300000007｜未稅 66,115",
+        " {6}· 驗收 2026/10/28｜PO 1300000005｜未稅 45,601",
+        " {6}· 驗收 2026/10/29｜PO 1300000006｜未稅 20,514",
+        " {6}改成每月 N 日結帳（上個月 N 日之後～這個月 N 日，12 月到月底），N ＝ 6、7、.*、19 就對得上\\n",
+      ].join("\\n"),
+    ),
   );
   // 交易費驗算通過的月份不列驗收
-  assert.doesNotMatch(text, /驗收 2026\/09\/03/);
+  assert.doesNotMatch(text, /交易費 2026\/09：.*\n {6}/);
 });
 
 test("8/3 匯款：設定費從交易費拆出來；查不到那麼久的驗收就不驗算交易費", () => {
@@ -166,6 +190,25 @@ test("8/3 匯款：設定費從交易費拆出來；查不到那麼久的驗收�
   assert.equal(b.checks.find((c) => c.name === "交易費 2026/03").ok, false);
   // 8 張貨款 ERP 都沒有
   assert.equal(b.problems.filter((p) => /ERP 找不到訂單/.test(p)).length, 8);
+
+  // 照實際的驗收日期：貨款都在 ERP 上線前驗收（不核對、不算異常），交易費照 25 日結帳、12 月到月底全部對得上
+  const r = byDate("2026-08-03");
+  const early = { ...r, lines: r.lines.map((l) => (l.line_type === "goods" ? { ...l, receipt_date: "2025-12-27" } : l)) };
+  const actual = monthlyReceipts([
+    ["2025-12-25", 66_115], ["2025-12-27", 66_115], ["2025-12-27", 66_115], ["2025-12-27", 20_514], ["2025-12-27", 45_601], ["2025-12-29", 66_115],
+    ["2026-01-16", 20_514], ["2026-02-27", 28_515], ["2026-05-18", 20_514], ["2026-06-10", 20_514], ["2026-06-29", 28_515],
+  ].map(([d, untaxed], i) => poRow(`14000000${String(i).padStart(2, "0")}`, `RC${i}`, d, untaxed)));
+  const c = buildStatement(early, { orders: [], receipts: actual, coverageFrom: "2025-06" });
+  assert.equal(c.status, "已收款", JSON.stringify(c.problems));
+  assert.deepEqual(
+    c.checks.filter((x) => x.name.startsWith("交易費")).map((x) => [x.name, x.ok]),
+    [["交易費 2026/01", true], ["交易費 2026/06", true], ["交易費 2026/05", true], ["交易費 2025/12", true], ["交易費 2026/03", true]],
+  );
+  assert.match(c.checks.find((x) => x.name === "交易費 2025/12").detail, /11\/26～12\/31 驗收淨進貨 330,575（6 張）/);
+  assert.match(c.checks.find((x) => x.name === "交易費 2026/03").detail, /02\/26～03\/25 驗收淨進貨 28,515（1 張）/);
+  assert.match(c.checks.find((x) => x.name === "貨款 PO 1053334520").detail, /2025\/12\/27 驗收，在 ERP 上線前，ERP 沒有這張訂單，不核對/);
+  assert.match(c.notes.join("\n"), /8 張 PO 在 ERP 上線（2026\/03\/16）前驗收，ERP 沒有訂單，貨款不核對：1053334520、/);
+  assert.equal(c.paidOrders.length, 0);
 });
 
 test("到貨率扣款、營業稅、扣款退回、看不懂的行", () => {
@@ -373,7 +416,7 @@ test("每月對帳（模擬站＋模擬 ERP）：試跑不寫入、正式跑建�
     assert.equal(erp.telegram.messages.length, 0);
     assert.match(dry.stdout, /匯款 1 筆（新的 1 筆、之前建立過 0 筆）/);
     assert.match(dry.stdout, /狀態「已收款」｜試跑，沒有寫入/);
-    assert.match(dry.stdout, /✅ 交易費 2026\/09：扣 898；2026\/09 驗收淨進貨 57,030（2 張）× 1\.5% × 1\.05 ＝ 898/);
+    assert.match(dry.stdout, /✅ 交易費 2026\/09：扣 898；08\/26～09\/25 驗收淨進貨 57,030（2 張）× 1\.5% × 1\.05 ＝ 898/);
     assert.match(dry.stdout, /標記已結清：ORD-678（PO 1053334678）、ORD-597（PO 1053334597）（試跑，沒有寫入）/);
     assert.match(dry.stdout, /試跑，沒有送出。會送出的內容：\n {2}📊 特力月結（12\/01 匯款）/);
     assert.match(dry.stdout, /唯讀保護：沒有擋下任何請求 ✅/);

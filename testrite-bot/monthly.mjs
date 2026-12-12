@@ -157,21 +157,22 @@ export function formatMonthlyReport(report, { dryRun, now = new Date() }) {
     out.push(`對帳單：入帳年月 ${b.statement_month?.slice(0, 7).replace("-", "/") || "—"}｜應付 ${fmt(b.total_amount)}｜實收 ${fmt(b.paid_amount)}｜狀態「${b.status}」｜${state}`);
     out.push("明細：");
     for (const l of b.lines) {
-      const order = l.order_id ? ` → ${orderName.get(l.order_id) || l.order_id}` : l.line_type === "goods" ? " → ❌ ERP 找不到訂單" : "";
+      const preErp = l.line_type === "goods" && b.checks.some((c) => c.name === `貨款 PO ${l.external_ref}` && c.ok === null);
+      const order = l.order_id ? ` → ${orderName.get(l.order_id) || l.order_id}` : preErp ? " → ERP 上線前，沒有訂單" : l.line_type === "goods" ? " → ❌ ERP 找不到訂單" : "";
       out.push(`  ${LINE_LABEL[l.line_type] || l.line_type}｜${l.description}｜${fmt(l.amount)}${order}`);
     }
     out.push("驗算：");
     for (const c of b.checks) {
       out.push(`  ${c.ok === true ? "✅" : c.ok === false ? "❌" : "－"} ${c.name}：${c.detail}`);
       if (c.ok !== false || !c.receipts) continue;
-      // 交易費對不上：列出那個月的驗收，並試「每月 N 日結帳」的切法，方便找出特力怎麼分月
-      for (const r of [...c.receipts].sort((a, b) => a.date.localeCompare(b.date))) {
-        out.push(`      驗收 ${r.date.replaceAll("-", "/")}｜PO ${r.po}｜未稅 ${fmt(r.untaxed)}`);
+      // 交易費對不上：列出前後兩個月的驗收（✓ 算進這期），並試別的結帳日，方便找出特力怎麼分期
+      for (const r of c.receipts) {
+        out.push(`      ${r.counted ? "✓" : "·"} 驗收 ${r.date.replaceAll("-", "/")}｜PO ${r.po}｜未稅 ${fmt(r.untaxed)}`);
       }
       const days = c.cutoffs || [];
       out.push(
         days.length
-          ? `      改成每月 N 日結帳（上個月 N 日之後～這個月 N 日），N ＝ ${days.join("、")} 就對得上`
+          ? `      改成每月 N 日結帳（上個月 N 日之後～這個月 N 日，12 月到月底），N ＝ ${days.join("、")} 就對得上`
           : "      改成每月 N 日結帳（N ＝ 1～31）也都對不上",
       );
     }
