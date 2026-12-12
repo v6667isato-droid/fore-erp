@@ -62,7 +62,7 @@ test("偵察：登入、列出財務管理選單和各頁欄位，不洩漏資�
   assert.match(out, /input\[checkbox\] id=statusCode_A name=statusCode_A 標籤「訂單未驗收」 已勾/);
   assert.match(out, /input\[checkbox\] id=statusCode_1 name=statusCode_1 標籤「其他狀態」 未勾/);
   assert.match(out, /按鈕：查詢 \/ 列印 \/ 清除/);
-  assert.match(out, /表頭：報表名稱 \/ 狀態 \/ 下載/);
+  assert.match(out, /表頭：刪除 \/ 報表名稱 \/ 列印日期時間 \/ 報表說明 \/ 報表格式 \/ 報表內容 \/ 報表狀態 \/ 完成時間/);
   assert.match(out, /隱藏欄位名稱：actionType, pageNo, struts\.token/);
   assert.match(out, /== 頁面：每週到貨率暨延誤交貨扣款明細表（WeeklyRateReport\.action）==/);
   assert.match(out, /select name=week 標籤「週次」/);

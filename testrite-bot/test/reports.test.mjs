@@ -9,8 +9,10 @@ import { fileURLToPath } from "node:url";
 import { dateInText, readWorkbook, sniffFileType, toAmount } from "../lib/xls.mjs";
 import { classifyLine, parsePayBank, verifyAgainstTestData } from "../lib/pay-bank.mjs";
 import { parsePayReport } from "../lib/pay-report.mjs";
-import { REPORT_POST_RULES, clickPrintButton } from "../lib/report.mjs";
-import { decide } from "../lib/guard.mjs";
+import { REPORT_DENY_BODY, REPORT_POST_RULES, clickPrintButton, generateReport, payBankConditions } from "../lib/report.mjs";
+import { openLegacyFrame } from "../lib/legacy.mjs";
+import { withTestriteSession } from "../lib/session.mjs";
+import { decide, decodeBody } from "../lib/guard.mjs";
 import { defaultRanges } from "../reports.mjs";
 import { BANK_FIXTURE, bankRows, payRows, workbookBuffer } from "./mock-reports.mjs";
 import { startMockSite } from "./mock-site.mjs";
@@ -95,6 +97,17 @@ test("唯讀保護的報表例外：只放行兩個報表頁和我的報表，�
   assert.equal(allow("/TLW/InvoiceApply.action"), "block");
 });
 
+test("唯讀保護的報表例外：送出內容像刪除的照樣擋", () => {
+  const denied = (body) => REPORT_DENY_BODY.test(decodeBody(body));
+  assert.ok(denied("method=delete&delIds=3"));
+  assert.ok(denied("delIds=3&delIds=4"));
+  assert.ok(denied("action=ReportQueue%21delete"));
+  assert.ok(denied("btn=%E5%88%AA%E9%99%A4")); // 刪除
+  assert.ok(!denied("sortColumn=1&vendorStr=&vendorFlag=&startDate=2026%2F08%2F01&endDate=2026%2F12%2F05&rptFormat=xls"));
+  assert.ok(!denied("sortColumn=1&dateType=1&startYear=2026&startMonth=06&endYear=2027&endMonth=02&rptFormat=xls"));
+  assert.ok(!denied("deliveryDate=2026%2F01%2F01&model=A"));
+});
+
 test("列印按鈕：其他頁面一律不准按", async () => {
   await assert.rejects(clickPrintButton({}, "WeeklyRateReport.action"), /不允許/);
   await assert.rejects(clickPrintButton({}, "InvPoStatusQuery.action"), /不允許/);
@@ -169,6 +182,12 @@ test("報表下載（模擬站）：列印→我的報表排隊→彈出視窗�
   assert.match(stdout, /202638W「.*未達交貨率扣款.*」-13,223＋營業稅 -661｜PO 1105679726｜入帳年月 2026-10/);
   assert.match(stdout, /跳出的訊息：confirm：確定要列印報表？；alert：報表已排入/);
   assert.match(stdout, /唯讀保護：沒有擋下任何請求 ✅/);
+  assert.match(stdout, /我的報表：HOLA-銀行電匯對帳單（完成）/);
+  assert.deepEqual(site.deleted, []);
+  // 進度印在 stderr，每一步都看得到
+  for (const step of [/登入完成/, /（1\/2）銀行電匯對帳單：按列印/, /等報表完成（已等 \d+ 秒）：HOLA-銀行電匯對帳單「處理中」/, /（2\/2）應付帳款對帳單：下載完成/]) {
+    assert.match(stderr, step);
+  }
 
   const files = fs.readdirSync(dir).sort();
   assert.equal(files.length, 4, files.join(", "));
@@ -184,4 +203,71 @@ test("報表下載（模擬站）：下載是一般連結也接得到", { skip, 
   assert.equal(status, 0, `${stderr}\n${stdout}`);
   assert.match(stdout, /✅ 2026-12-01：/);
   assert.doesNotMatch(stdout, /應付帳款對帳單：到貨率扣款/);
+});
+
+test("報表下載（模擬站）：我的報表裡的名稱跟頁面標題不同，列印後唯一新增的那份照樣下載", { skip, timeout: 180_000 }, async () => {
+  const { status, stdout, stderr } = await runReports({ queueNames: { bank: "PAYBANK_RPT", pay: "PAY_RPT" } }, ["--verify", "--only", "bank"]);
+  assert.equal(status, 0, `${stderr}\n${stdout}`);
+  assert.match(stdout, /名稱是「PAYBANK_RPT」/);
+  assert.match(stdout, /✅ 2026-08-03：/);
+});
+
+test("報表下載（模擬站）：按了列印卻沒排進我的報表，提早結束並列出我的報表", { skip, timeout: 120_000 }, async () => {
+  const site = await startMockSite({ user: USER, secret: SECRET, printCreatesJob: false });
+  try {
+    const config = { user: USER, secret: SECRET, baseUrl: site.url };
+    const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "testrite-reports-"));
+    const messages = [];
+    await withTestriteSession(
+      config,
+      async ({ page }) => {
+        const started = Date.now();
+        await assert.rejects(
+          generateReport(page, config, "PayBankReport.action", payBankConditions({ y: 2026, m: 8, d: 1 }, { y: 2026, m: 12, d: 5 }), {
+            outDir,
+            baseName: "bank",
+            noRowTimeout: 1_000,
+            pollMs: 200,
+            progress: (m) => messages.push(m),
+          }),
+          (error) => {
+            assert.match(error.message, /我的報表」都沒有出現新的報表/);
+            assert.match(error.details, /我的報表表頭：刪除 \/ 報表名稱 \/ 列印日期時間 \/ 報表說明 \/ 報表格式 \/ 報表內容 \/ 報表狀態 \/ 完成時間/);
+            assert.match(error.details, /第 1 列： \/ HOLA-應付帳款對帳單 \/ 2026\/12\/08 11:03:21/);
+            return true;
+          },
+        );
+        assert.ok(Date.now() - started < 60_000, "應該提早結束，不要等滿 6 分鐘");
+      },
+      { allowPosts: REPORT_POST_RULES },
+    );
+    assert.ok(messages.some((m) => /按列印/.test(m)), messages.join("\n"));
+    assert.equal(site.printed.length, 1);
+  } finally {
+    await site.close();
+  }
+});
+
+test("報表下載（模擬站）：就算有人按了我的報表的「刪除」，唯讀保護也會擋下", { skip, timeout: 120_000 }, async () => {
+  const site = await startMockSite({ user: USER, secret: SECRET });
+  try {
+    const config = { user: USER, secret: SECRET, baseUrl: site.url };
+    let violations = [];
+    await withTestriteSession(
+      config,
+      async ({ page, guard }) => {
+        const frame = await openLegacyFrame(page, config, "ReportQueue.action");
+        await frame.locator("input[name=delIds]").first().check();
+        await frame.evaluate(() => document.getElementById("queueForm").submit());
+        await page.waitForTimeout(1_000);
+        violations = guard.violations;
+      },
+      { allowPosts: REPORT_POST_RULES, denyBody: REPORT_DENY_BODY },
+    );
+    assert.equal(violations.length, 1, violations.join("\n"));
+    assert.match(violations[0], /ReportQueue\.action（送出內容像刪除／取消：delIds, method）/);
+    assert.deepEqual(site.deleted, []);
+  } finally {
+    await site.close();
+  }
 });

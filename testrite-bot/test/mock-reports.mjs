@@ -116,21 +116,34 @@ export function payReportPage() {
   );
 }
 
-/** 我的報表：最新的在最上面；處理中的沒有下載圖示 */
-export function reportQueuePage(jobs, { downloadMode = "popup" } = {}) {
+/**
+ * 我的報表：照 2026/12/12 實跑看到的版面——外層排版表格包著報表清單，
+ * 欄位：刪除（勾選框）｜報表名稱｜列印日期時間｜報表說明｜報表格式（只是圖示）｜報表內容（「未點選」連結）｜報表狀態｜完成時間。
+ * 最新的在最上面；處理中的沒有連結。下面有「刪除」按鈕（測試要確定程式絕對不會碰到）。
+ */
+export function reportQueuePage(jobs, { downloadMode = "popup", user = "TLW000000" } = {}) {
   const rows = [...jobs]
     .reverse()
     .map((j) => {
       const icon = `<img src="/images/${j.format === "xls" ? "excel" : "pdf"}.gif" alt="${j.format === "xls" ? "Excel" : "PDF"}">`;
       const href = `/TLW/ReportQueue!download.action?rptId=${j.id}`;
-      const link =
+      const label = j.clicked ? "已點選" : "未點選";
+      const content =
         j.status !== "完成"
           ? ""
           : downloadMode === "popup"
-            ? `<a href="javascript:void(0)" onclick="window.open('${href}','rpt','width=600,height=400')">${icon}</a>`
-            : `<a href="${href}">${icon}</a>`;
-      return `<tr><td>${j.name}</td><td>${j.status}</td><td>${link}</td></tr>`;
+            ? `<a href="javascript:void(0)" onclick="window.open('${href}','rpt','width=600,height=400')">${label}</a>`
+            : `<a href="${href}">${label}</a>`;
+      return `<tr><td><input type="checkbox" name="delIds" value="${j.id}"></td><td>${j.name}</td><td>${j.printedAt}</td><td>${j.description}</td>` +
+        `<td>${icon}</td><td>${content}</td><td>${j.status}</td><td>${j.status === "完成" ? j.printedAt : ""}</td></tr>`;
     })
     .join("");
-  return pageShell("我的報表", `<table border="1"><tr><th>報表名稱</th><th>狀態</th><th>下載</th></tr>${rows}</table>`);
+  return pageShell(
+    "",
+    `<form id="queueForm" method="post" action="/TLW/ReportQueue.action"><table width="100%"><tr><td>
+<table width="100%"><tr><td>使用者帳號 : ${user}</td><td>現在時間：2026/12/12 08:41:42</td></tr></table>
+<table border="1"><tr><th>刪除</th><th>報表名稱</th><th>列印日期時間</th><th>報表說明</th><th>報表格式</th><th>報表內容</th><th>報表狀態</th><th>完成時間</th></tr>${rows}</table>
+<input type="hidden" name="method" value="delete"><input type="button" value="刪除" onclick="document.getElementById('queueForm').submit()">
+</td></tr></table></form>`,
+  );
 }

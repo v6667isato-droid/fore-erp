@@ -94,9 +94,10 @@ export async function login(page, config, { maxAttempts = 2, readyTimeout = 30_0
  * 一般情況請用 withTestriteSession，會自動關閉。
  * - allowPosts：這個工作額外允許的非 GET 路徑（RegExp，比對 pathname）。其餘一律被唯讀保護擋下，
  *   記在 guard.violations。
+ * - denyBody：allowPosts 放行的路徑上，送出內容符合這個就照樣擋下（例如報表工作擋「刪除」）。
  * - setupContext(context)：登入前呼叫，可用來掛網路監聽。
  */
-export async function openTestriteSession(config, { headless = true, setupContext, allowPosts = [] } = {}) {
+export async function openTestriteSession(config, { headless = true, setupContext, allowPosts = [], denyBody } = {}) {
   const browser = await chromium.launch({
     headless,
     // 只有本機測試會設定：指向已安裝好的 Chromium
@@ -109,7 +110,7 @@ export async function openTestriteSession(config, { headless = true, setupContex
       acceptDownloads: true,
       viewport: { width: 1440, height: 900 },
     });
-    const guard = await installReadOnlyGuard(context, allowPosts);
+    const guard = await installReadOnlyGuard(context, allowPosts, { denyBody });
     // 讓呼叫端在登入前掛上監聽（例如記錄網路請求）
     if (setupContext) await setupContext(context);
     const page = await context.newPage();

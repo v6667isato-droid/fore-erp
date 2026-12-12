@@ -38,14 +38,25 @@ export function postFieldNames(body) {
   }
 }
 
+/** 表單內容解碼成文字（看欄位名稱和值），解不開就用原文 */
+export function decodeBody(body) {
+  if (!body) return "";
+  try {
+    return decodeURIComponent(body.replace(/\+/g, " "));
+  } catch {
+    return body;
+  }
+}
+
 /**
  * 在 BrowserContext 上掛唯讀保護。
  * @param {import('playwright').BrowserContext} context
  * @param {RegExp[]} allowPosts 這個工作額外允許的路徑（比對 pathname）
+ * @param {{ denyBody?: RegExp }} options  denyBody：放行的路徑上，送出內容符合這個就照樣擋下
  * @returns {Promise<{ violations: string[], allowed: Map<string, string[]> }>}
  *   allowed：放行的非登入 POST（路徑 → 送出的欄位名稱）
  */
-export async function installReadOnlyGuard(context, allowPosts = []) {
+export async function installReadOnlyGuard(context, allowPosts = [], { denyBody } = {}) {
   const rules = [...LOGIN_POST_RULES, ...allowPosts];
   const guard = { violations: [], allowed: new Map() };
   await context.route("**/*", async (route) => {
@@ -54,6 +65,10 @@ export async function installReadOnlyGuard(context, allowPosts = []) {
     if (verdict === "allow") {
       const method = request.method().toUpperCase();
       if (!SAFE_METHODS.has(method) && decide(method, request.url(), LOGIN_POST_RULES) !== "allow") {
+        if (denyBody && denyBody.test(decodeBody(request.postData()))) {
+          guard.violations.push(`${method} ${stripUrl(request.url())}（送出內容像刪除／取消：${postFieldNames(request.postData()).join(", ") || "—"}）`);
+          return route.abort("blockedbyclient");
+        }
         const key = `${method} ${stripUrl(request.url())}`;
         const names = postFieldNames(request.postData());
         guard.allowed.set(key, [...new Set([...(guard.allowed.get(key) || []), ...names])]);

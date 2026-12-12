@@ -26,6 +26,9 @@ export const REPORT_POST_RULES = [
   new RegExp(`/TLW/ReportQueue(!(?![A-Za-z]*(${DESTRUCTIVE}))[A-Za-z]+)?\\.action$`, "i"),
 ];
 
+/** 放行的路徑上，送出內容（欄位名稱或值）像刪除、取消的一律擋下：防止誤按我的報表的「刪除」 */
+export const REPORT_DENY_BODY = /刪除|(?:^|[^A-Za-z])(?:[Dd]el|[Dd]elete|[Rr]emove|[Cc]ancel|DEL|DELETE|REMOVE)(?![a-z])/;
+
 /** 只有允許的報表頁可以按列印；這是 clickButton 不准按列印的唯一例外 */
 export async function clickPrintButton(frame, action) {
   if (!REPORT_PAGES[action]) throw new Error(`程式不允許在 ${action} 按「列印」（只有銀行電匯對帳單、應付帳款對帳單可以）`);
@@ -52,49 +55,88 @@ export async function chooseExcel(frame) {
 
 // ---- 我的報表 ----
 
-/** 讀「我的報表」的表格：每一列的報表名稱、狀態、下載欄裡的元素（只取描述，不取網址參數） */
+// 我的報表的實際版面（2026/12/12 第一次實跑看到的）：外層排版表格裡再包一個表格，欄位是
+// 刪除｜報表名稱｜列印日期時間｜報表說明｜報表格式｜報表內容｜報表狀態｜完成時間。
+// 報表名稱像「HOLA-銀行電匯對帳單」，報表說明是查詢條件，報表內容是「未點選／已點選」（下載過沒有）。
+
+/** 下載欄裡可以點的元素（單純的圖示不算：「報表格式」欄的 Excel 圖示只是顯示用） */
+const CLICKABLE = "a, button, input[type=image], input[type=button], [onclick]";
+
+/**
+ * 讀「我的報表」的表格。
+ * 每一列：名稱、狀態、識別用的 signature（不含會變的狀態、點選、完成時間）、下載欄裡可以點的元素。
+ * 「刪除」那一欄完全不讀，下載元素也排除任何看起來是刪除的東西。
+ */
 async function readQueue(frame) {
-  return frame.evaluate(() => {
+  return frame.evaluate((CLICKABLE) => {
     const clean = (t) => (t || "").replace(/\s+/g, " ").trim();
-    const tables = [...document.querySelectorAll("table")];
-    for (const table of tables) {
-      const rows = [...table.querySelectorAll("tr")];
-      const headerIndex = rows.findIndex((r) => /報表名稱/.test(r.textContent) && /狀態/.test(r.textContent));
-      if (headerIndex < 0) continue;
-      const headers = [...rows[headerIndex].children].map((c) => clean(c.textContent));
-      const nameCol = headers.findIndex((h) => /報表名稱/.test(h));
-      const statusCol = headers.findIndex((h) => /狀態/.test(h));
-      const downloadCol = headers.findIndex((h) => /下載|檔案/.test(h));
-      const items = rows.slice(headerIndex + 1).map((r, index) => {
-        const cells = [...r.children];
-        const dl = cells[downloadCol >= 0 ? downloadCol : cells.length - 1];
-        const clickables = dl ? [...dl.querySelectorAll("a, img, input, button")] : [];
-        const describe = (el) =>
-          [el.tagName.toLowerCase(), el.getAttribute("alt"), el.getAttribute("title"), el.getAttribute("value"), clean(el.textContent),
-            (el.getAttribute("src") || "").split("/").pop(), (el.getAttribute("onclick") || "").replace(/\d+/g, "#").slice(0, 80)]
-            .filter(Boolean)
-            .join(" ");
-        return {
-          index,
-          cells: cells.map((c) => clean(c.textContent)),
-          name: clean(cells[nameCol]?.textContent),
-          status: clean(cells[statusCol]?.textContent),
-          // 這一列的身分：整列文字＋下載元素的屬性（含報表編號），用來分辨「新出現的那一列」
-          signature: clean(r.textContent) + "|" + clickables.map((el) => `${el.getAttribute("href") || ""}${el.getAttribute("onclick") || ""}`).join(","),
-          links: clickables.map(describe),
-        };
-      });
-      return { headers, items: items.filter((i) => i.cells.some(Boolean)) };
-    }
-    return { headers: [], items: [] };
-  });
+    const allRows = [...document.querySelectorAll("tr")];
+    // 表頭：同一列裡有一格就是「報表名稱」、一格是「…狀態」（外層排版表格的列整包文字都有，要排除）
+    const headerRow = allRows.find((r) => {
+      const texts = [...r.children].map((c) => clean(c.textContent));
+      return texts.some((t) => t.length <= 8 && /報表名稱/.test(t)) && texts.some((t) => t.length <= 8 && /狀態/.test(t));
+    });
+    if (!headerRow) return { headers: [], items: [], page: clean(document.body?.innerText).slice(0, 200) };
+    const headers = [...headerRow.children].map((c) => clean(c.textContent));
+    const col = (re) => headers.findIndex((h) => re.test(h));
+    const nameCol = col(/報表名稱/);
+    const statusCol = col(/狀態/);
+    const deleteCol = col(/刪除/);
+    // 下載元素在哪一欄：有「下載／檔案」欄就用它，否則看「報表格式」「報表內容」，都沒有就看名稱、狀態、刪除以外的欄
+    let downloadCols = headers.map((h, i) => (/下載|檔案/.test(h) ? i : -1)).filter((i) => i >= 0);
+    if (!downloadCols.length) downloadCols = headers.map((h, i) => (/格式|內容/.test(h) ? i : -1)).filter((i) => i >= 0);
+    if (!downloadCols.length) downloadCols = headers.map((_, i) => i).filter((i) => ![nameCol, statusCol, deleteCol].includes(i));
+    // 識別一列用的欄：狀態、點選、完成時間、下載、刪除以外的（名稱＋列印時間＋報表說明）
+    const idCols = headers.map((h, i) => i).filter((i) => i !== statusCol && i !== deleteCol && !/內容|完成|下載|檔案/.test(headers[i]));
+
+    const describe = (el) =>
+      [el.tagName.toLowerCase(), el.getAttribute("type"), el.getAttribute("alt"), el.getAttribute("title"), el.getAttribute("value"),
+        clean(el.textContent), (el.getAttribute("src") || el.querySelector("img")?.getAttribute("src") || "").split("/").pop(),
+        (el.getAttribute("onclick") || el.getAttribute("href") || "").replace(/\d+/g, "#").slice(0, 80)]
+        .filter(Boolean)
+        .join(" ");
+    const forbidden = (el) =>
+      el.matches("input[type=checkbox], input[type=radio], input[type=submit], input[type=reset]") ||
+      /刪除|delete|remove|(^|[^a-z])del([^a-z]|$)/i.test(
+        [el.getAttribute("value"), el.getAttribute("title"), el.getAttribute("alt"), el.getAttribute("name"), el.getAttribute("id"),
+          el.getAttribute("onclick"), el.getAttribute("href"), el.textContent].join(" "),
+      );
+
+    const table = headerRow.closest("table");
+    const rows = [...table.rows];
+    const items = rows.slice(rows.indexOf(headerRow) + 1).map((r, index) => {
+      const cells = [...r.children];
+      const links = [];
+      for (const c of downloadCols) {
+        const cell = cells[c];
+        if (!cell) continue;
+        [...cell.querySelectorAll(CLICKABLE)].forEach((el, k) => {
+          // 包在連結裡的元素只算外面那個連結
+          if (el.tagName !== "A" && el.closest("a") && cell.contains(el.closest("a"))) return;
+          if (forbidden(el)) return;
+          links.push({ col: c, k, desc: describe(el) });
+        });
+      }
+      const texts = cells.map((c) => clean(c.textContent));
+      return {
+        index,
+        domIndex: allRows.indexOf(r),
+        cells: texts,
+        name: texts[nameCol] || "",
+        status: texts[statusCol] || "",
+        signature: idCols.map((i) => texts[i] || "").join("|"),
+        links,
+      };
+    });
+    return { headers, items: items.filter((i) => i.name || i.status) };
+  }, CLICKABLE);
 }
 
-/** 我的報表的診斷資訊：表頭和每一列（報表名稱、狀態、下載欄元素描述），沒有金額 */
+/** 我的報表的診斷資訊：表頭和每一列（名稱、時間、條件、狀態、下載欄元素描述），沒有金額 */
 function describeQueue(queue) {
-  const lines = [`我的報表表頭：${queue.headers.join(" / ") || "（找不到表格）"}`];
-  for (const item of queue.items.slice(0, 15)) {
-    lines.push(`- 第 ${item.index + 1} 列：${item.cells.map((c) => c.slice(0, 30)).join(" / ")}｜下載欄：${item.links.join("、") || "（空）"}`);
+  const lines = [`我的報表表頭：${queue.headers.join(" / ") || `（找不到表格；頁面開頭：${queue.page || "—"}）`}`];
+  for (const item of queue.items.slice(0, 8)) {
+    lines.push(`- 第 ${item.index + 1} 列：${item.cells.map((c) => c.slice(0, 40)).join(" / ")}｜下載欄：${item.links.map((l) => l.desc).join("、") || "（空）"}`);
   }
   return lines.map((l) => redactText(l)).join("\n");
 }
@@ -102,18 +144,25 @@ function describeQueue(queue) {
 const isDone = (item) => /完成|成功|done|finish|complete/i.test(item.status) || (item.links.length > 0 && !/處理|排隊|等待|執行中|產生中/.test(item.status));
 const isFailed = (item) => /失敗|錯誤|error|fail/i.test(item.status);
 
+/** 進度訊息裡的一列報表：名稱「狀態」 */
+const rowLabel = (item) => redactText(`${item.name || "（沒有名稱）"}「${item.status || "—"}」`);
+
 /**
- * 等「我的報表」出現新的那一列並完成，下載檔案。
+ * 等「我的報表」出現新的那一列並完成。
  * @param {Set<string>} before  列印前「我的報表」各列的 signature
+ * @param {number} noRowTimeout  按了列印這麼久，我的報表連一列新的都沒有，就當作列印沒送出、提早結束
  */
-async function waitForReport(page, config, { action, before, timeout, pollMs, notes }) {
+async function waitForReport(page, config, { action, before, timeout, noRowTimeout, pollMs, notes, progress }) {
   const { match, title } = REPORT_PAGES[action];
-  const deadline = Date.now() + timeout;
+  const started = Date.now();
+  const deadline = started + timeout;
   let queue;
   while (Date.now() < deadline) {
     const frame = await openLegacyFrame(page, config, REPORT_QUEUE_ACTION);
     queue = await readQueue(frame);
-    const fresh = queue.items.filter((i) => match.test(i.name) && !before.has(i.signature));
+    const waited = Math.round((Date.now() - started) / 1000);
+    const freshAll = queue.items.filter((i) => !before.has(i.signature));
+    const fresh = freshAll.filter((i) => match.test(i.name));
     // 新列可能還在處理；完成的優先
     const done = fresh.filter((i) => isDone(i) && !isFailed(i));
     if (fresh.some(isFailed) && !done.length) {
@@ -123,8 +172,24 @@ async function waitForReport(page, config, { action, before, timeout, pollMs, no
     }
     if (done.length) {
       if (done.length > 1) notes.push(`我的報表有 ${done.length} 份新的「${title}」，取表格裡的第一份`);
-      return { frame, target: done[0] };
+      return { frame, target: done[0], queue };
     }
+    // 名稱對不上：列印後只多了一份、而且已經完成，就是這次的報表（報表名稱可能不是頁面標題）
+    const others = freshAll.filter((i) => !match.test(i.name));
+    if (!fresh.length && others.length === 1 && isDone(others[0]) && !isFailed(others[0])) {
+      notes.push(`我的報表裡的名稱是「${redactText(others[0].name)}」，不像「${title}」；因為是列印後唯一新增的報表，就用它`);
+      return { frame, target: others[0], queue };
+    }
+    if (!freshAll.length && Date.now() - started > noRowTimeout) {
+      const error = new Error(`按了列印 ${waited} 秒，「我的報表」都沒有出現新的報表（列印可能沒有送出）`);
+      error.details = describeQueue(queue);
+      throw error;
+    }
+    progress(
+      freshAll.length
+        ? `等報表完成（已等 ${waited} 秒）：${freshAll.map(rowLabel).join("、")}`
+        : `我的報表還沒出現新的報表（已等 ${waited} 秒）`,
+    );
     await sleep(pollMs);
   }
   const error = new Error(`等了 ${Math.round(timeout / 1000)} 秒，「我的報表」還沒有完成的「${title}」`);
@@ -135,30 +200,32 @@ async function waitForReport(page, config, { action, before, timeout, pollMs, no
 /** 點下載元素，接住下載（主頁面或彈出視窗都可以），存成 600 權限的檔案 */
 async function downloadFrom(page, frame, target, { outDir, baseName, timeout }) {
   const context = page.context();
-  const rows = frame.locator("tr");
-  const count = await rows.count();
-  let row = null;
-  for (let i = 0; i < count; i++) {
-    const text = (await rows.nth(i).textContent()).replace(/\s+/g, " ").trim();
-    if (text && target.cells.every((c) => !c || text.includes(c))) {
-      row = rows.nth(i);
-      break;
-    }
-  }
-  if (!row) throw new Error("在我的報表裡找不到要下載的那一列");
-  const candidates = row.locator("a, img[onclick], input[type=button], input[type=image], button");
-  const n = await candidates.count();
-  if (!n) throw new Error("那一列的下載欄沒有可以點的東西");
+  if (!target.links.length) throw new Error(`「${target.name}」那一列的報表格式／報表內容欄沒有可以點的東西`);
   // 優先點看起來是 Excel 的
-  let pick = candidates.first();
-  for (let i = 0; i < n; i++) {
-    const el = candidates.nth(i);
-    const desc = await el.evaluate((e) => `${e.getAttribute("alt") || ""} ${e.getAttribute("title") || ""} ${e.getAttribute("src") || ""} ${e.querySelector?.("img")?.getAttribute("src") || ""} ${e.textContent || ""}`);
-    if (/xls|excel/i.test(desc)) {
-      pick = el;
-      break;
-    }
-  }
+  const link = target.links.find((l) => /xls|excel/i.test(l.desc)) || target.links[0];
+  // 用 readQueue 記下的位置找元素，點之前再確認一次：同一列、不是刪除
+  const handle = await frame.evaluateHandle(
+    ({ domIndex, col, k, name, signatureCells, CLICKABLE }) => {
+      const row = document.querySelectorAll("tr")[domIndex];
+      if (!row) return null;
+      const text = row.textContent.replace(/\s+/g, " ");
+      if (!text.includes(name) || !signatureCells.every((c) => text.includes(c))) return null;
+      const el = row.children[col]?.querySelectorAll(CLICKABLE)[k];
+      if (!el || el.matches("input[type=checkbox], input[type=submit]")) return null;
+      const attrs = [el.getAttribute("value"), el.getAttribute("title"), el.getAttribute("alt"), el.getAttribute("onclick"), el.getAttribute("href"), el.textContent].join(" ");
+      return /刪除|delete|remove/i.test(attrs) ? null : el;
+    },
+    {
+      domIndex: target.domIndex,
+      col: link.col,
+      k: link.k,
+      name: target.name,
+      signatureCells: target.signature.split("|").filter((c) => c && c.length < 60),
+      CLICKABLE,
+    },
+  );
+  const pick = handle.asElement();
+  if (!pick) throw new Error("我的報表在讀取後變了，找不到要下載的那一列（為了安全不點）");
 
   const popups = [];
   const watched = [];
@@ -210,7 +277,14 @@ async function downloadFrom(page, frame, target, { outDir, baseName, timeout }) 
     suggested = result.download.suggestedFilename();
     const ext = path.extname(suggested) || ".bin";
     file = path.join(outDir, `${baseName}${ext}`);
-    await result.download.saveAs(file);
+    // saveAs 會等下載完成，本身沒有逾時
+    let timer;
+    await Promise.race([
+      result.download.saveAs(file),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`檔案 ${Math.round(timeout / 1000)} 秒內沒有下載完`)), timeout);
+      }),
+    ]).finally(() => clearTimeout(timer));
   } else {
     const m = (result.disposition || "").match(/filename\*?=(?:UTF-8'')?"?([^";]+)/i);
     suggested = m ? decodeURIComponent(m[1]) : "";
@@ -230,9 +304,16 @@ async function downloadFrom(page, frame, target, { outDir, baseName, timeout }) 
  * @param {object} config  特力設定（baseUrl、user）
  * @param {string} action  PayBankReport.action 或 PayReport.action
  * @param {(frame) => Promise<object>} fill  填查詢條件，回傳要記錄的條件說明
+ * @param {(message: string) => void} [progress]  進度訊息（不含金額和登入資料）
  * @returns {{ file, suggestedFilename, size, conditions, dialogs, notes }}
  */
-export async function generateReport(page, config, action, fill, { outDir, baseName, timeout = 6 * 60_000, pollMs = 10_000 } = {}) {
+export async function generateReport(
+  page,
+  config,
+  action,
+  fill,
+  { outDir, baseName, timeout = 6 * 60_000, noRowTimeout = 2 * 60_000, pollMs = 10_000, progress = () => {} } = {},
+) {
   if (!REPORT_PAGES[action]) throw new Error(`不支援的報表：${action}`);
   const notes = [];
   const dialogs = [];
@@ -249,12 +330,15 @@ export async function generateReport(page, config, action, fill, { outDir, baseN
   page.on("dialog", onDialog);
   try {
     // 列印前先記下「我的報表」已經有哪些，才分得出哪一份是這次產生的
+    progress("讀取我的報表（列印前）");
     const queueFrame = await openLegacyFrame(page, config, REPORT_QUEUE_ACTION);
     const before = new Set((await readQueue(queueFrame)).items.map((i) => i.signature));
 
+    progress(`打開「${REPORT_PAGES[action].title}」、填查詢條件`);
     const frame = await openLegacyFrame(page, config, action);
     const conditions = await fill(frame);
     conditions.報表格式 = `Excel（${(await chooseExcel(frame)) === "radio" ? "選項按鈕" : "下拉選單"}）`;
+    progress(`按列印（${Object.entries(conditions).map(([k, v]) => `${k} ${v}`).join("｜")}）`);
     await clickPrintButton(frame, action);
     await waitForStable(page, 20_000);
     const message = await frame
@@ -262,8 +346,16 @@ export async function generateReport(page, config, action, fill, { outDir, baseN
       .catch(() => "");
     if (/錯誤|失敗|不可|請輸入|請選擇/.test(message)) notes.push(`列印後頁面訊息：${redactText(message, { user: config.user }).slice(0, 150)}`);
 
-    const { frame: qFrame, target } = await waitForReport(page, config, { action, before, timeout, pollMs, notes });
-    const saved = await downloadFrom(page, qFrame, target, { outDir, baseName, timeout: 90_000 });
+    const { frame: qFrame, target, queue } = await waitForReport(page, config, { action, before, timeout, noRowTimeout, pollMs, notes, progress });
+    progress(`報表完成，下載中：${rowLabel(target)}`);
+    let saved;
+    try {
+      saved = await downloadFrom(page, qFrame, target, { outDir, baseName, timeout: 90_000 });
+    } catch (error) {
+      error.details = [error.details, describeQueue(queue)].filter(Boolean).join("\n");
+      throw error;
+    }
+    progress(`下載完成（${saved.size} bytes）`);
     return { ...saved, conditions, dialogs, notes, queueRow: { name: target.name, status: target.status } };
   } catch (error) {
     if (dialogs.length) error.details = [error.details, `跳出的訊息：${dialogs.join("；")}`].filter(Boolean).join("\n");

@@ -230,10 +230,15 @@ export async function startMockSite({
   downloadMode = "popup",
   bankRowsData = bankRows(),
   payRowsData = payRows(),
+  printCreatesJob = true,
+  queueNames = { bank: "HOLA-銀行電匯對帳單", pay: "HOLA-應付帳款對帳單" },
 }) {
   const posts = [];
   // 我的報表：一開始就有一份舊的應付帳款對帳單（測試要能分辨哪一份是這次產生的）
-  const jobs = [{ id: 1, name: "應付帳款對帳單", kind: "pay-old", format: "xls", status: "完成", polls: 0 }];
+  const jobs = [
+    { id: 1, name: "HOLA-應付帳款對帳單", printedAt: "2026/12/08 11:03:21", description: "入帳年月區間:2026/10~2026/12", kind: "pay-old", format: "xls", status: "完成", polls: 0 },
+  ];
+  const deleted = [];
   const printed = [];
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, "http://localhost");
@@ -294,18 +299,31 @@ export async function startMockSite({
         return readForm((form) => {
           if (form.actionType !== "print") return html(200, page);
           printed.push({ action, form });
-          jobs.push({ id: jobs.length + 1, name: bank ? "銀行電匯對帳單" : "應付帳款對帳單", kind: bank ? "bank" : "pay", format: form.rptFormat || "pdf", status: "處理中", polls: 0 });
+          const id = jobs.length + 1;
+          const description = bank
+            ? `預計匯款日期區間:${form.startDate}~${form.endDate}`
+            : `入帳年月區間:${form.startYear}/${form.startMonth}~${form.endYear}/${form.endMonth}`;
+          if (printCreatesJob) jobs.push({ id, name: bank ? queueNames.bank : queueNames.pay, printedAt: `2026/12/12 08:${String(20 + id).padStart(2, "0")}:00`, description, kind: bank ? "bank" : "pay", format: form.rptFormat || "pdf", status: "處理中", polls: 0 });
           return html(200, page.replace("</body>", "<script>alert('報表已排入「我的報表」，完成後請至我的報表下載');</script></body>"));
         });
       }
       if (action === "ReportQueue.action" && req.method === "GET") {
         // 處理中的報表：被看過 2 次後才完成（測試程式要會等）
         for (const j of jobs) if (j.status === "處理中" && ++j.polls >= 2) j.status = "完成";
-        return html(200, reportQueuePage(jobs, { downloadMode }));
+        return html(200, reportQueuePage(jobs, { downloadMode, user }));
+      }
+      if (action === "ReportQueue.action" && req.method === "POST") {
+        // 真的會刪：測試用來確認程式從來沒有送出刪除
+        return readForm((form) => {
+          const ids = new URLSearchParams(Object.entries(form)).getAll("delIds");
+          deleted.push(...ids);
+          return html(200, reportQueuePage(jobs.filter((j) => !ids.includes(String(j.id))), { downloadMode, user }));
+        });
       }
       if (action === "ReportQueue!download.action" && req.method === "GET") {
         const job = jobs.find((j) => String(j.id) === url.searchParams.get("rptId"));
         if (!job || job.status !== "完成") return html(404, "找不到報表");
+        job.clicked = true;
         if (job.format !== "xls") {
           res.writeHead(200, { "Content-Type": "application/pdf", "Content-Disposition": 'attachment; filename="report.pdf"' });
           return res.end("%PDF-1.4 fake");
@@ -331,6 +349,7 @@ export async function startMockSite({
     posts,
     jobs,
     printed,
+    deleted,
     close: () => new Promise((resolve) => server.close(resolve)),
   };
 }

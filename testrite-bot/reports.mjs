@@ -17,7 +17,7 @@ import { BOT_DIR, getTestriteConfig } from "./lib/env.mjs";
 import { withTestriteSession } from "./lib/session.mjs";
 import { addMonths, taipeiToday } from "./lib/legacy.mjs";
 import { redactText } from "./lib/redact.mjs";
-import { REPORT_POST_RULES, generateReport, payBankConditions, payReportConditions } from "./lib/report.mjs";
+import { REPORT_DENY_BODY, REPORT_POST_RULES, generateReport, payBankConditions, payReportConditions } from "./lib/report.mjs";
 import { dumpWorkbook, readWorkbook } from "./lib/xls.mjs";
 import { parsePayBank, verifyAgainstTestData } from "./lib/pay-bank.mjs";
 import { parsePayReport } from "./lib/pay-report.mjs";
@@ -32,6 +32,15 @@ const LINE_LABEL = {
   remit_fee: "匯費",
   other: "其他",
 };
+
+// 整個程式最多跑這麼久（登入＋兩份報表各最多等 6 分鐘＋下載），超過就結束，避免卡住
+const OVERALL_LIMIT_MS = 25 * 60_000;
+
+/** 進度訊息印到 stderr（結果在 stdout），前面加台北時間 */
+function progress(message) {
+  const time = new Date().toLocaleTimeString("zh-TW", { timeZone: "Asia/Taipei", hour12: false });
+  console.error(`[${time}] ${message}`);
+}
 
 const fmt = (n) => (n === null || n === undefined ? "—" : n.toLocaleString("en-US"));
 
@@ -136,27 +145,43 @@ async function main() {
 
   const results = [];
   let guardInfo = { violations: [], allowed: new Map() };
+  const watchdog = setTimeout(() => {
+    progress(`超過 ${OVERALL_LIMIT_MS / 60_000} 分鐘還沒跑完，強制結束`);
+    process.exit(1);
+  }, OVERALL_LIMIT_MS);
+  watchdog.unref();
+  progress(`開始：${jobs.map((j) => j.title).join("、")}。報表要在特力排隊產生，整個過程大約 3～15 分鐘，每一步都會印出進度`);
+  progress("登入特力後台");
   try {
     await withTestriteSession(
       config,
       async ({ page, guard }) => {
         guardInfo = guard;
-        for (const job of jobs) {
+        progress("登入完成");
+        for (const [index, job] of jobs.entries()) {
+          const tag = `（${index + 1}/${jobs.length}）${job.title}`;
           try {
-            const saved = await generateReport(page, config, job.action, job.fill, { outDir, baseName: `${job.key}-${stamp}` });
+            const saved = await generateReport(page, config, job.action, job.fill, {
+              outDir,
+              baseName: `${job.key}-${stamp}`,
+              progress: (message) => progress(`${tag}：${message}`),
+            });
             const workbook = readWorkbook(saved.file);
             const dumpFile = path.join(outDir, `${job.key}-${stamp}.dump.txt`);
             fs.writeFileSync(dumpFile, `${dumpWorkbook(workbook)}\n`, { mode: 0o600 });
             const parsed = job.key === "bank" ? parsePayBank(workbook) : parsePayReport(workbook);
             results.push({ job, saved, workbook, dumpFile, parsed });
+            progress(`${tag}：解析完成`);
           } catch (error) {
             results.push({ job, error });
+            progress(`${tag}：失敗${index < jobs.length - 1 ? "，繼續下一份" : ""}（原因在最後的結果裡）`);
           }
         }
       },
-      { allowPosts: REPORT_POST_RULES },
+      { allowPosts: REPORT_POST_RULES, denyBody: REPORT_DENY_BODY },
     );
   } finally {
+    clearTimeout(watchdog);
     const out = [];
     const time = new Date().toLocaleString("zh-TW", { timeZone: "Asia/Taipei", hour12: false });
     out.push(`特力報表下載（${time} 台北時間）`);
