@@ -1,0 +1,364 @@
+// 測試用的特力後台模擬站：Keycloak 登入 → Angular 風格入口網站 → iframe 裡的舊系統頁面（/TLW/*.action）。
+// 會記錄所有非 GET 請求，讓測試確認程式沒有按到任何會送出的按鈕。
+// 訂單狀態查詢模擬了：唯讀日期欄位（WdatePicker）、取消狀態下拉、狀態勾選框、翻頁、查詢區間上限 3 個月。
+import http from "node:http";
+import { verifySync, createGuardrails } from "otplib";
+import { addDays, isoDate, taipeiToday } from "../lib/legacy.mjs";
+import { bankRows, payBankPage, payReportPage, payRows, reportQueuePage, weeklyRatePage, weeklyRows, workbookBuffer } from "./mock-reports.mjs";
+
+const guardrails = createGuardrails({ MIN_SECRET_BYTES: 10 });
+
+export const PAGE_SIZE = 5;
+export const MAX_RANGE_DAYS = 92;
+
+// 銀行電匯對帳單、應付帳款對帳單、我的報表由 mock-reports.mjs 動態產生（這裡只用來產生選單連結）
+const LEGACY_PAGES = {
+  "PayBankReport.action": { title: "銀行電匯對帳單", dynamic: true },
+  "PayReport.action": { title: "應付帳款對帳單", dynamic: true },
+  "SupplierFeeSummaryReport.action": { title: "平台交易費彙總表", form: `<button>列印</button>` },
+  "WeeklyRateReport.action": { title: "每週到貨率暨延誤交貨扣款明細表", dynamic: true },
+  "ReportQueue.action": { title: "我的報表", dynamic: true },
+  "PoEdi.action": { title: "訂貨單資料下載", form: `<button>下載</button>` },
+};
+
+/** 測試資料：下單日相對今天的天數。金額都不該出現在摘要裡 */
+export function mockOrders(today = taipeiToday()) {
+  const day = (offset) => (offset === null ? "" : isoDate(addDays(today, offset)).replaceAll("-", "/"));
+  const row = (po, store, order, status, opts = {}) => ({
+    po,
+    store,
+    orderDate: day(order),
+    receiptNo: opts.rc || "",
+    receiptDate: day(opts.rcDay ?? null),
+    status,
+    statusDate: day(opts.statusDay ?? order),
+    untaxed: opts.untaxed ?? "",
+    invoiceNo: opts.inv || "",
+    invoiceDate: day(opts.invDay ?? null),
+    taxed: opts.taxed ?? "",
+    tax: opts.taxed ? String(Number(opts.taxed.replace(/,/g, "")) - Number(opts.untaxed.replace(/,/g, ""))) : "",
+    // 真實網站的批號年月是民國年，例如 11510
+    batch: opts.inv ? `${Number(day(opts.invDay).slice(0, 4)) - 1911}${day(opts.invDay).slice(5, 7)}` : "",
+    cancelled: Boolean(opts.cancelled),
+  });
+  return [
+    row("1053334924", "台中大墩店", -20, "已驗收", { rc: "RC001", rcDay: -6, statusDay: -6, untaxed: "20,514", taxed: "21,540" }),
+    row("1105712675", "嘉義店", -8, "發票寄送中,並等待財務審核", {
+      rc: "RC002", rcDay: -5, statusDay: -3, untaxed: "28,515", taxed: "29,941", inv: "HY28514853", invDay: -3,
+    }),
+    row("1300982209", "新莊店", -200, "已入帳", {
+      rc: "RC003", rcDay: -150, statusDay: -120, untaxed: "11,000", taxed: "11,550", inv: "FW22959752", invDay: -140,
+    }),
+    row("1105707574", "嘉義店", -30, "訂單未驗收"),
+    row("1053334965", "台中大墩店", -40, "訂單未驗收"),
+    row("1105699242", "嘉義店", -50, "訂單未驗收"),
+    row("1053334890", "台中大墩店", -60, "訂單未驗收"),
+    row("1300983010", "新莊店", -70, "訂單未驗收"),
+    row("1053334909", "台中大墩店", -80, "訂單未驗收"),
+    row("1105679726", "嘉義店", -252, "訂單未驗收"),
+    // 一張訂單兩次驗收 → 兩列都要留著
+    row("1053334597", "台中大墩店", -100, "發票無誤,財務審核完成", {
+      rc: "RC004", rcDay: -90, untaxed: "10,000", taxed: "10,500", inv: "AB00000001", invDay: -88,
+    }),
+    row("1053334597", "台中大墩店", -100, "發票無誤,財務審核完成", {
+      rc: "RC005", rcDay: -85, untaxed: "5,000", taxed: "5,250", inv: "AB00000002", invDay: -84,
+    }),
+    row("1105693708", "嘉義店", -45, "訂單取消", { cancelled: true }),
+    row("1300982344", "新莊店", -130, "訂單取消", { cancelled: true }),
+    // 超過 12 個月，不該被抓到
+    row("1000000001", "嘉義店", -400, "已入帳", { rc: "RC000", rcDay: -390, inv: "ZZ00000000", invDay: -380 }),
+  ];
+}
+
+/** 真實網站的結果表頭（2026/12/11 在 fore-bot 實際查詢看到的） */
+export const HEADERS = [
+  "No.", "廠商編號", "廠商名稱", "訂單編號", "驗收單編號", "店別", "下單日期", "驗收日期", "訂單狀態", "狀態日期",
+  "驗收金額(未稅)", "發票號碼", "發票日期", "發票金額(未稅)", "發票稅額", "發票總額(含稅)", "批號年月",
+];
+
+function loginPage(error) {
+  return `<!doctype html><html><head><title>Log in to 特力集團 - 夥伴登入</title></head><body>
+<form id="kc-form-login" action="/auth/realms/partner/login-actions/authenticate?session_code=abc&tab_id=xyz" method="post">
+<input id="username" name="username" type="text"><input id="password" name="password" type="password">
+${error ? '<span id="input-error" class="kc-feedback-text">Invalid username or password.</span>' : ""}
+<input id="kc-login" type="submit" value="Sign In"></form></body></html>`;
+}
+
+// strictMenu：只有帶選單參數（menuId）的網址才會載入舊系統頁面，網址直達會沒反應 → 測試要改點選單
+function portalPage(user, { strictMenu = false } = {}) {
+  const finance = [...Object.entries(LEGACY_PAGES), ["InvPoStatusQuery.action", { title: "訂單狀態查詢" }]]
+    .map(([action, p]) => `<li><a href="#/portal/tlwhome/${action}?menuId=9">${p.title}</a></li>`)
+    .join("");
+  return `<!doctype html><html><head><title>特力夥伴入口網站</title></head><body>
+<header>歡迎 ${user}｜本月應收 12,345</header>
+<ul class="nav">
+  <li><a href="#/portal/tlwhome/Home.action">首頁</a></li>
+  <li class="menu"><span id="fin">財務管理</span><ul id="finsub" style="display:none">${finance}</ul></li>
+  <li><a href="#/portal/tlwhome/Invoice.action">發票管理</a></li>
+</ul>
+<iframe id="content" name="content" style="width:1200px;height:700px"></iframe>
+<form id="tlwLogin" method="post" action="/TLW/KeyClockLogin.action" target="content"><input type="hidden" name="token" value="x"></form>
+<script>
+  document.getElementById('fin').onclick = () => { const s = document.getElementById('finsub'); s.style.display = s.style.display === 'none' ? 'block' : 'none'; };
+  const strict = ${strictMenu ? "true" : "false"};
+  function route() {
+    const m = location.hash.match(/tlwhome\\/([^?]+)(\\?.*)?$/);
+    if (!m || m[1] === 'tppLogin') return;
+    if (strict && !(m[2] || '').includes('menuId=')) return;
+    setTimeout(() => { document.getElementById('content').src = '/TLW/' + m[1] + (m[2] || ''); }, 300);
+  }
+  window.addEventListener('hashchange', route);
+  // 入口網站載入後，在背景登入舊系統（真實網站也有這個 POST）
+  document.getElementById('tlwLogin').submit();
+  route();
+</script></body></html>`;
+}
+
+function legacyPage(action) {
+  const p = LEGACY_PAGES[action];
+  if (!p) return `<html><head><title>找不到</title></head><body>系統錯誤</body></html>`;
+  return `<!doctype html><html><head><title>${p.title}</title></head><body><h3>${p.title}</h3>${p.form}</body></html>`;
+}
+
+function poStatusForm(values = {}) {
+  const v = (k) => values[k] ?? "";
+  const checked = (k, dflt) => ((values.__submitted ? values[k] : dflt) ? "checked" : "");
+  return `<form id="f" method="post" action="InvPoStatusQuery.action">
+<input type="hidden" name="actionType" id="actionType"><input type="hidden" name="pageNo" id="pageNo" value="1">
+<input type="hidden" name="struts.token" value="SECRETTOKENVALUE1234567890ABCDEFGHIJ">
+<table class="query">
+<tr><td colspan="2"><input type="radio" id="searchTypePONO" name="searchType" value="PONO" checked>依訂單查詢
+  <input type="radio" id="searchTypeRCNO" name="searchType" value="RCNO">依驗收單查詢</td></tr>
+<tr><td>1. 訂單編號：</td><td><input type="text" id="startFormNo" name="startFormNo" value="${v("startFormNo")}"> ~
+  <input type="text" id="endFormNo" name="endFormNo" value="${v("endFormNo")}"></td></tr>
+<tr><td>2. 下單日期：</td><td>
+  <input type="text" id="startDate" name="startDate" readonly value="${v("startDate")}" onclick="WdatePicker({dateFmt:'yyyy/MM/dd'})"> ~
+  <input type="text" id="endDate" name="endDate" readonly value="${v("endDate")}" onclick="WdatePicker({dateFmt:'yyyy/MM/dd'})"></td></tr>
+<tr><td>5. 訂單取消狀態：</td><td><select id="cancelStatus" name="cancelStatus">
+  <option value="N" ${v("cancelStatus") === "Y" ? "" : "selected"}>未取消</option><option value="Y" ${v("cancelStatus") === "Y" ? "selected" : ""}>已取消</option></select></td></tr>
+<tr><td><input type="checkbox" id="statusCode_A" name="statusCode_A" value="true" ${checked("statusCode_A", true)}>訂單未驗收</td>
+  <td><input type="checkbox" id="statusCode_1" name="statusCode_1" value="true" ${checked("statusCode_1", false)}>其他狀態</td></tr>
+<tr><td>8. 報表排序方式：</td><td><select id="orderBy" name="orderBy"><option>訂單編號</option><option>店別</option></select></td></tr>
+</table>
+<input type="button" value="查詢" onclick="document.getElementById('actionType').value='query';document.getElementById('pageNo').value='1';document.getElementById('f').submit()">
+<input type="button" value="列印" onclick="fetch('/TLW/ReportPrint.action',{method:'POST'})">
+<input type="button" value="清除">
+</form>
+<script>function goPage(n){document.getElementById('actionType').value='query';document.getElementById('pageNo').value=n;document.getElementById('f').submit();}</script>`;
+}
+
+const parseYmd = (s) => {
+  const m = String(s).match(/^(\d{4})\/(\d{2})\/(\d{2})$/);
+  return m ? Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : null;
+};
+
+/**
+ * 查詢結果頁。options：
+ * - pageSize：一頁幾筆
+ * - pager："link"（「下一頁」連結＋「共 N 筆」）、"images"（真實網站的 First/Previous/Next/Last 圖片）、
+ *   "numbers"（只有頁碼 1 2 3）、"none"（只顯示第一頁，沒有分頁）
+ * - maxRangeDays：查詢區間上限（null 表示不限）
+ */
+function poStatusPage(form, orders, { pageSize, pager, maxRangeDays }) {
+  const shell = (body, script = "") =>
+    `<!doctype html><html><head><title>特力集團零售整合供應鏈平台</title></head><body><h3>訂單狀態查詢</h3>${poStatusForm({ ...form, __submitted: true })}${body}${script}</body></html>`;
+  const start = parseYmd(form.startDate);
+  const end = parseYmd(form.endDate);
+  if (start === null || end === null) return shell("", "<script>alert('下單日期格式錯誤')</script>");
+  if (maxRangeDays && (end - start) / 86_400_000 > maxRangeDays) return shell("", "<script>alert('查詢區間不可超過3個月')</script>");
+
+  const cancelled = form.cancelStatus === "Y";
+  const rows = orders
+    .filter((o) => o.cancelled === cancelled)
+    .filter((o) => {
+      const t = parseYmd(o.orderDate);
+      return t >= start && t <= end;
+    })
+    .filter((o) => !form.startFormNo || o.po >= form.startFormNo)
+    .filter((o) => !form.endFormNo || o.po <= form.endFormNo)
+    .filter((o) => (o.status === "訂單未驗收" ? form.statusCode_A : form.statusCode_1) || o.cancelled)
+    .sort((a, b) => a.po.localeCompare(b.po) || a.receiptNo.localeCompare(b.receiptNo));
+  if (!rows.length) return shell("<p>查無資料</p>");
+
+  const pageCount = Math.ceil(rows.length / pageSize);
+  const pageNo = pager === "none" ? 1 : Number(form.pageNo || 1);
+  const pageRows = rows.slice((pageNo - 1) * pageSize, pageNo * pageSize);
+  const tr = (o, i) =>
+    `<tr>${[
+      (pageNo - 1) * pageSize + i + 1, "100383", "測試家具", o.po, o.receiptNo, o.store, o.orderDate, o.receiptDate, o.status, o.statusDate,
+      o.untaxed, o.invoiceNo, o.invoiceDate, o.untaxed, o.tax, o.taxed, o.batch,
+    ]
+      .map((c) => `<td>${c}</td>`)
+      .join("")}</tr>`;
+  let footer = "";
+  if (pager === "link") {
+    const next = pageNo < pageCount ? `<a href="javascript:void(0)" onclick="goPage(${pageNo + 1})">下一頁</a>` : "";
+    footer = `<div>共 ${rows.length} 筆，第 ${pageNo} 頁 ${next}</div>`;
+  } else if (pager === "images") {
+    // 真實網站的樣子：First / Previous / 頁碼 / Next / Last 圖片按鈕＋「1 / 2 頁」。最後一頁的 Next 還能按，但會回到同一頁
+    const img = (alt, n) => `<a href="javascript:void(0)" onclick="goPage(${n})"><img alt="${alt}" width="16" height="16"></a>`;
+    const numbers = Array.from({ length: pageCount }, (_, i) =>
+      i + 1 === pageNo ? `<b>${i + 1}</b>` : `<a href="javascript:void(0)" onclick="goPage(${i + 1})">${i + 1}</a>`,
+    );
+    footer = `<div>${img("First", 1)} ${img("Previous", Math.max(1, pageNo - 1))} ${numbers.join(" ")} ${img("Next", Math.min(pageCount, pageNo + 1))} ${img("Last", pageCount)}
+      <span>${pageNo} / ${pageCount} 頁</span> <input type="button" value="回查詢頁面"></div>`;
+  } else if (pager === "numbers") {
+    const links = Array.from({ length: pageCount }, (_, i) =>
+      i + 1 === pageNo ? `<b>${i + 1}</b>` : `<a href="javascript:void(0)" onclick="goPage(${i + 1})">${i + 1}</a>`,
+    );
+    footer = `<div class="pages">${links.join(" ")}</div>`;
+  }
+  return shell(`<table class="grid" border="1">
+<tr>${HEADERS.map((h) => `<th>${h}</th>`).join("")}</tr>
+${pageRows.map(tr).join("\n")}
+<tr><td colspan="10">合計</td><td>99,999</td><td colspan="4"></td><td>99,999</td><td></td></tr>
+</table>${footer}`);
+}
+
+/** 啟動模擬站，回傳 { url, posts, close } */
+export async function startMockSite({
+  user,
+  secret,
+  orders = mockOrders(),
+  strictMenu = false,
+  pageSize = PAGE_SIZE,
+  pager = "link",
+  maxRangeDays = MAX_RANGE_DAYS,
+  downloadMode = "popup",
+  bankRowsData = bankRows(),
+  payRowsData = payRows(),
+  weeklyRowsData = weeklyRows(),
+  printCreatesJob = true,
+  queueNames = { bank: "HOLA-銀行電匯對帳單", pay: "HOLA-應付帳款對帳單", weekly: "HOLA-每週到貨率暨延誤交貨扣款明細表" },
+}) {
+  const posts = [];
+  // 我的報表：一開始就有一份舊的應付帳款對帳單（測試要能分辨哪一份是這次產生的）
+  const jobs = [
+    { id: 1, name: "HOLA-應付帳款對帳單", printedAt: "2026/12/08 11:03:21", description: "入帳年月區間:2026/10~2026/12", kind: "pay-old", format: "xls", status: "完成", polls: 0 },
+  ];
+  const deleted = [];
+  const printed = [];
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url, "http://localhost");
+    const loggedIn = /(^|;\s*)SESSION=ok/.test(req.headers.cookie || "");
+    const legacyLoggedIn = /(^|;\s*)TLWSESSION=ok/.test(req.headers.cookie || "");
+    const html = (status, body, headers = {}) => {
+      res.writeHead(status, { "Content-Type": "text/html; charset=utf-8", ...headers });
+      res.end(body);
+    };
+    const readForm = (cb) => {
+      let body = "";
+      req.on("data", (c) => (body += c));
+      req.on("end", () => cb(Object.fromEntries(new URLSearchParams(body))));
+    };
+    if (req.method !== "GET") posts.push(`${req.method} ${url.pathname}`);
+
+    if (url.pathname === "/tppweb/" && req.method === "GET") {
+      if (loggedIn) return html(200, portalPage(user, { strictMenu }));
+      return html(302, "", { Location: "/auth/realms/partner/protocol/openid-connect/auth?client_id=csis&state=s1" });
+    }
+    if (url.pathname === "/auth/realms/partner/protocol/openid-connect/auth") return html(200, loginPage(false));
+    if (url.pathname === "/auth/realms/partner/login-actions/authenticate" && req.method === "POST") {
+      return readForm((form) => {
+        const token = form.password || "";
+        const ok =
+          form.username === user && /^\d{6}$/.test(token) && verifySync({ secret, token, guardrails, epochTolerance: 30 }).valid;
+        if (ok) return html(302, "", { Location: "/tppweb/", "Set-Cookie": "SESSION=ok; Path=/" });
+        return html(200, loginPage(true));
+      });
+    }
+    if (url.pathname.startsWith("/TLW/")) {
+      if (!loggedIn) return html(403, "forbidden");
+      const action = url.pathname.split("/").pop();
+      // 舊系統登入：故意慢 1.5 秒，太早開舊系統頁面會拿不到 session
+      if (action === "KeyClockLogin.action" && req.method === "POST") {
+        return readForm(() =>
+          setTimeout(
+            () => html(200, "<html><head><title>首頁</title></head><body>歡迎</body></html>", { "Set-Cookie": "TLWSESSION=ok; Path=/" }),
+            1_500,
+          ),
+        );
+      }
+      if (action === "SessionTimeout.action") return html(200, "<html><head><title>系統逾時</title></head><body>請重新登入</body></html>");
+      if (!legacyLoggedIn) return html(302, "", { Location: "/TLW/SessionTimeout.action" });
+      if (action === "InvPoStatusQuery.action") {
+        if (req.method === "GET") {
+          return html(
+            200,
+            `<!doctype html><html><head><title>特力集團零售整合供應鏈平台</title></head><body><h3>訂單狀態查詢</h3>${poStatusForm()}</body></html>`,
+          );
+        }
+        return readForm((form) => html(200, poStatusPage(form, orders, { pageSize, pager, maxRangeDays })));
+      }
+      if (action === "PayBankReport.action" || action === "PayReport.action") {
+        const bank = action === "PayBankReport.action";
+        const page = bank ? payBankPage() : payReportPage();
+        if (req.method === "GET") return html(200, page);
+        return readForm((form) => {
+          if (form.actionType !== "print") return html(200, page);
+          printed.push({ action, form });
+          const id = jobs.length + 1;
+          const description = bank
+            ? `預計匯款日期區間:${form.startDate}~${form.endDate}`
+            : `入帳年月區間:${form.startYear}/${form.startMonth}~${form.endYear}/${form.endMonth}`;
+          if (printCreatesJob) jobs.push({ id, name: bank ? queueNames.bank : queueNames.pay, printedAt: `2026/12/12 08:${String(20 + id).padStart(2, "0")}:00`, description, kind: bank ? "bank" : "pay", format: form.rptFormat || "pdf", status: "處理中", polls: 0 });
+          return html(200, page.replace("</body>", "<script>alert('報表已排入「我的報表」，完成後請至我的報表下載');</script></body>"));
+        });
+      }
+      if (action === "WeeklyRateReport.action") {
+        if (req.method === "GET") return html(200, weeklyRatePage());
+        return readForm((form) => {
+          if (form.actionType !== "print") return html(200, weeklyRatePage());
+          printed.push({ action, form });
+          const id = jobs.length + 1;
+          const description = `週別區間:${form.startYear}${String(form.startWeek).padStart(2, "0")}~${form.endYear}${String(form.endWeek).padStart(2, "0")}`;
+          if (printCreatesJob) jobs.push({ id, name: queueNames.weekly, printedAt: `2026/12/12 08:${String(20 + id).padStart(2, "0")}:00`, description, kind: "weekly", format: form.rptFormat || "pdf", status: "處理中", polls: 0 });
+          return html(200, weeklyRatePage());
+        });
+      }
+      if (action === "ReportQueue.action" && req.method === "GET") {
+        // 處理中的報表：被看過 2 次後才完成（測試程式要會等）
+        for (const j of jobs) if (j.status === "處理中" && ++j.polls >= 2) j.status = "完成";
+        return html(200, reportQueuePage(jobs, { downloadMode, user }));
+      }
+      if (action === "ReportQueue.action" && req.method === "POST") {
+        // 真的會刪：測試用來確認程式從來沒有送出刪除
+        return readForm((form) => {
+          const ids = new URLSearchParams(Object.entries(form)).getAll("delIds");
+          deleted.push(...ids);
+          return html(200, reportQueuePage(jobs.filter((j) => !ids.includes(String(j.id))), { downloadMode, user }));
+        });
+      }
+      if (action === "ReportQueue!download.action" && req.method === "GET") {
+        const job = jobs.find((j) => String(j.id) === url.searchParams.get("rptId"));
+        if (!job || job.status !== "完成") return html(404, "找不到報表");
+        job.clicked = true;
+        if (job.format !== "xls") {
+          res.writeHead(200, { "Content-Type": "application/pdf", "Content-Disposition": 'attachment; filename="report.pdf"' });
+          return res.end("%PDF-1.4 fake");
+        }
+        const rows = { bank: bankRowsData, pay: payRowsData, weekly: weeklyRowsData }[job.kind] || [["應付帳款對帳單"], ["（舊的報表）"]];
+        const bookType = job.kind === "bank" ? "biff8" : "xlsx";
+        const body = workbookBuffer(rows, bookType);
+        res.writeHead(200, {
+          "Content-Type": bookType === "biff8" ? "application/vnd.ms-excel" : "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+          "Content-Disposition": `attachment; filename="${job.kind}.${bookType === "biff8" ? "xls" : "xlsx"}"`,
+        });
+        return res.end(body);
+      }
+      if (req.method === "GET") return html(200, legacyPage(action));
+      return html(200, "ok"); // 任何其他 POST（例如列印）：記錄下來，測試會檢查不該出現
+    }
+    html(404, "not found");
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  return {
+    url: `http://127.0.0.1:${port}`,
+    posts,
+    jobs,
+    printed,
+    deleted,
+    close: () => new Promise((resolve) => server.close(resolve)),
+  };
+}

@@ -1,0 +1,23 @@
+{
+  "name": "testrite-bot",
+  "version": "0.1.0",
+  "private": true,
+  "description": "特力（HOLA）後台自動化：每日異常檢查、每月對帳（在 fore-bot 主機上執行）",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "recon": "node recon.mjs",
+    "po-status": "node po-status.mjs",
+    "daily-check": "node daily-check.mjs",
+    "reports": "node reports.mjs",
+    "monthly": "node monthly.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "otplib": "^13.6.0",
+    "playwright": "^1.65.2",
+    "xlsx": "0.18.5"
+  }
+}

@@ -1,0 +1,12 @@
+# 每月 5 日 09:00（台北時間）跑特力月結。時間直接寫 Asia/Taipei，主機時區維持 UTC 也沒關係。
+[Unit]
+Description=每月 5 日 09:00（台北）特力月結
+
+[Timer]
+OnCalendar=*-*-05 09:00:00 Asia/Taipei
+# 主機剛好關機錯過的話，開機後補跑一次（月結不會重複建立已經有的匯款）
+Persistent=true
+Unit=testrite-monthly.service
+
+[Install]
+WantedBy=timers.target

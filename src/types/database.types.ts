@@ -478,6 +478,7 @@ export type Database = {
           amount: number
           created_at: string | null
           description: string | null
+          external_ref: string | null
           id: string
           line_type: string
           order_id: string | null
@@ -488,6 +489,7 @@ export type Database = {
           amount?: number
           created_at?: string | null
           description?: string | null
+          external_ref?: string | null
           id?: string
           line_type?: string
           order_id?: string | null
@@ -498,6 +500,7 @@ export type Database = {
           amount?: number
           created_at?: string | null
           description?: string | null
+          external_ref?: string | null
           id?: string
           line_type?: string
           order_id?: string | null
@@ -532,6 +535,7 @@ export type Database = {
         Row: {
           channel_id: string
           created_at: string | null
+          external_ref: string | null
           id: string
           notes: string | null
           paid_amount: number | null
@@ -543,6 +547,7 @@ export type Database = {
         Insert: {
           channel_id: string
           created_at?: string | null
+          external_ref?: string | null
           id?: string
           notes?: string | null
           paid_amount?: number | null
@@ -554,6 +559,7 @@ export type Database = {
         Update: {
           channel_id?: string
           created_at?: string | null
+          external_ref?: string | null
           id?: string
           notes?: string | null
           paid_amount?: number | null
@@ -2029,6 +2035,7 @@ export type Database = {
           deposit_date: string | null
           expected_delivery_date: string | null
           explanation_image_url: string | null
+          external_po_number: string | null
           final_payment_amount: number | null
           final_payment_date: string | null
           id: string
@@ -2060,6 +2067,7 @@ export type Database = {
           deposit_date?: string | null
           expected_delivery_date?: string | null
           explanation_image_url?: string | null
+          external_po_number?: string | null
           final_payment_amount?: number | null
           final_payment_date?: string | null
           id?: string
@@ -2091,6 +2099,7 @@ export type Database = {
           deposit_date?: string | null
           expected_delivery_date?: string | null
           explanation_image_url?: string | null
+          external_po_number?: string | null
           final_payment_amount?: number | null
           final_payment_date?: string | null
           id?: string
@@ -4091,6 +4100,62 @@ export type Database = {
             columns: ["employee_id"]
             isOneToOne: false
             referencedRelation: "employees"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      testrite_alerts: {
+        Row: {
+          created_at: string
+          detail: Json
+          external_ref: string
+          first_seen: string
+          id: string
+          kind: string
+          last_notified: string | null
+          last_seen: string
+          message: string | null
+          order_id: string | null
+          resolution: string | null
+          resolved_at: string | null
+          resolved_by: string | null
+        }
+        Insert: {
+          created_at?: string
+          detail?: Json
+          external_ref: string
+          first_seen?: string
+          id?: string
+          kind: string
+          last_notified?: string | null
+          last_seen?: string
+          message?: string | null
+          order_id?: string | null
+          resolution?: string | null
+          resolved_at?: string | null
+          resolved_by?: string | null
+        }
+        Update: {
+          created_at?: string
+          detail?: Json
+          external_ref?: string
+          first_seen?: string
+          id?: string
+          kind?: string
+          last_notified?: string | null
+          last_seen?: string
+          message?: string | null
+          order_id?: string | null
+          resolution?: string | null
+          resolved_at?: string | null
+          resolved_by?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "testrite_alerts_order_id_fkey"
+            columns: ["order_id"]
+            isOneToOne: false
+            referencedRelation: "orders"
             referencedColumns: ["id"]
           },
         ]

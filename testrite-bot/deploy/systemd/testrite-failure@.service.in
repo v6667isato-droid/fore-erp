@@ -1,0 +1,15 @@
+# 特力排程沒跑完時推 Telegram。%i 是排程名稱（testrite-daily／testrite-monthly）。
+# systemd 會帶 MONITOR_SERVICE_RESULT／MONITOR_EXIT_STATUS，scheduled-failure.mjs 依此判斷原因；
+# 程式自己已經推過失敗通知的（結束碼 3）不重複推。
+[Unit]
+Description=特力排程失敗通知（%i）
+
+[Service]
+Type=oneshot
+User=@RUN_USER@
+WorkingDirectory=@BOT_DIR@
+UMask=0077
+ExecStart=@NODE@ scheduled-failure.mjs %i
+TimeoutStartSec=2min
+NoNewPrivileges=yes
+PrivateTmp=yes

@@ -1,0 +1,20 @@
+# 特力月結。由 testrite-monthly.timer 每月 5 日 09:00（台北）啟動。
+# 用 deploy/install-schedule.sh 安裝，範本裡的佔位字會換成這台主機的實際值；不要直接改 /etc/systemd/system 裡的檔案。
+[Unit]
+Description=特力（HOLA）月結
+Wants=network-online.target
+After=network-online.target
+# 沒跑完（逾時、被停掉、唯讀保護擋下請求等）推 Telegram
+OnFailure=testrite-failure@%N.service
+
+[Service]
+Type=oneshot
+User=@RUN_USER@
+WorkingDirectory=@BOT_DIR@
+UMask=0077
+# 和每日檢查共用一把鎖（同一天 08:00 每日檢查還沒跑完的話，等它跑完再開始）
+ExecStart=/usr/bin/flock --wait 1800 --conflict-exit-code 75 /run/lock/testrite-bot.lock @NODE@ monthly.mjs
+# 有新匯款時要下載電匯對帳單再查訂單狀態；卡住超過 60 分鐘就停掉
+TimeoutStartSec=60min
+NoNewPrivileges=yes
+PrivateTmp=yes
