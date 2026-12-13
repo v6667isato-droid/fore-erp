@@ -273,7 +273,7 @@ export function buildStatement(remittance, { orders = [], receipts = null, cover
     }
     if (!order) {
       checks.push({ name, ok: false, detail: `${fmt(amount)}，ERP 找不到這張訂單` });
-      problems.push(`PO ${po} 貨款 ${fmt(amount)}，ERP 找不到訂單（到「特力對帳」手動配對）`);
+      problems.push(`PO ${po} 貨款 ${fmt(amount)}，ERP 找不到訂單（到 ERP 通路管理 → Hola → 對帳 手動配對）`);
       continue;
     }
     const prior = priorGoods.get(po) || 0;

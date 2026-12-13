@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { useRouter, useSearchParams } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 import { cn } from "@/lib/utils";
 import { TestriteStatementsTab } from "./testrite-statements-tab";
@@ -11,10 +11,12 @@ type TabId = "statements" | "alerts";
 
 /**
  * 特力（HOLA）對帳：fore-bot 上的 testrite-bot 每月 5 日把銀行電匯對帳單寫成對帳單、
- * 每天檢查已出貨未驗收等異常；這頁負責查看、手動配對、標記已處理。
+ * 每天檢查已出貨未驗收等異常；這裡負責查看、手動配對、標記已處理。
+ * 放在「客戶資料 → 通路管理 → Hola → 對帳」（/channels/<Hola>/statements），分頁記在網址的 testriteTab。
  */
 export function TestritePage({ canEdit }: { canEdit: boolean }) {
   const router = useRouter();
+  const pathname = usePathname();
   const searchParams = useSearchParams();
   const tab: TabId = searchParams.get("testriteTab") === "alerts" ? "alerts" : "statements";
   const [alertCount, setAlertCount] = useState<number | null>(null);
@@ -22,12 +24,12 @@ export function TestritePage({ canEdit }: { canEdit: boolean }) {
   const setTab = useCallback(
     (next: TabId) => {
       const params = new URLSearchParams(searchParams.toString());
-      params.set("page", "testrite");
       if (next === "alerts") params.set("testriteTab", "alerts");
       else params.delete("testriteTab");
-      router.replace(`/?${params.toString()}`);
+      const query = params.toString();
+      router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false });
     },
-    [router, searchParams]
+    [router, pathname, searchParams]
   );
 
   // 分頁標籤上的待處理數量（進到異常分頁後由分頁自己更新）

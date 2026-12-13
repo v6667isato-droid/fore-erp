@@ -10,7 +10,7 @@
 //   D missing_in_erp          特力上有（未取消）的 PO，ERP 找不到（或只有已刪除的訂單）
 //   F cancelled_in_production 特力已取消，ERP 訂單還沒出貨（仍在繪圖／排程／生產／完工待出貨）
 //   E delivery_penalty        應付帳款對帳單出現「未達交貨率扣款」：只在第一次出現時通知（扣款已經發生，不會自己消失），
-//                             之後在 ERP「待處理異常」看；離開報表的入帳年月範圍後自動解除
+//                             之後在 ERP 通路管理 → Hola → 對帳的「待處理異常」看；離開報表的入帳年月範圍後自動解除
 //   B due_not_shipped         交期快到：特力表格沒有預計交貨日，先不做（TODO）
 
 export const KIND = {

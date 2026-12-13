@@ -107,7 +107,7 @@ test("貨款和 ERP 不同、ERP 找不到、交易費不對 → 異常；已結
 
   // ERP 沒有這張、分批驗收（只收到一部分）
   const c = buildStatement(byDate("2026-12-01"), { orders: [order("597", "1053334597", 69_480)], receipts: RECEIPTS, coverageFrom: "2025-12" });
-  assert.match(c.problems.join("\n"), /PO 1053334678 貨款 21,540，ERP 找不到訂單（到「特力對帳」手動配對）/);
+  assert.match(c.problems.join("\n"), /PO 1053334678 貨款 21,540，ERP 找不到訂單（到 ERP 通路管理 → Hola → 對帳 手動配對）/);
   assert.deepEqual([c.paidOrders.length, c.partial.map((p) => p.po)], [0, ["1053334597"]]);
   assert.match(c.notes.join("\n"), /PO 1053334597（ORD-597）只收到 29,941／69,480，可能是分批驗收，先不標記已結清/);
   // 之前的匯款已經收過一部分：加起來收齊就標記

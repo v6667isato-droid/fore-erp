@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useParams } from "next/navigation";
-import { supabase } from "@/lib/supabase";
+import { getSupabaseSession, supabase } from "@/lib/supabase";
 import { Button } from "@/components/ui/button";
 import {
   Table,
@@ -21,8 +21,11 @@ import { useRequireAuth } from "@/lib/use-require-auth";
 import { NumericInput } from "@/components/ui/numeric-input";
 import { toNumericText } from "@/lib/numeric-input";
 import { isTestriteStatement } from "@/lib/testrite-recon";
+import { fetchNormalizedUserProfileRole, isAdminOrManagerRole } from "@/lib/post-login-redirect";
+import { HOLA_CHANNEL_NAME } from "@/components/testrite/testrite-data";
+import { TestritePage } from "@/components/testrite/testrite-page";
 
-/** 異常：特力自動對帳驗算沒過（特力的對帳單在「特力對帳」頁處理） */
+/** 異常：特力自動對帳驗算沒過（Hola 的對帳頁改顯示特力對帳，見下方 isHola） */
 type StatementStatus = "草稿" | "已請款" | "已收款" | "異常";
 
 interface StatementRow {
@@ -124,7 +127,10 @@ export default function ChannelStatementsPage() {
   const { ready: authReady } = useRequireAuth();
 
   const [channelName, setChannelName] = useState("");
+  const [channelLoaded, setChannelLoaded] = useState(false);
   const [loading, setLoading] = useState(true);
+  /** 特力對帳的配對、改為已對帳、標記已處理只開放 admin／manager */
+  const [canEditTestrite, setCanEditTestrite] = useState(false);
   const [statements, setStatements] = useState<StatementRow[]>([]);
 
   const [createOpen, setCreateOpen] = useState(false);
@@ -151,6 +157,7 @@ export default function ChannelStatementsPage() {
       if (!channelRes.error && channelRes.data) {
         setChannelName(String(channelRes.data.name ?? ""));
       }
+      setChannelLoaded(true);
 
       if (stmtRes.error) {
         toast.error(stmtRes.error.message || "載入對帳單失敗");
@@ -181,6 +188,24 @@ export default function ChannelStatementsPage() {
     if (!authReady) return;
     fetchData();
   }, [authReady, fetchData]);
+
+  // Hola（特力）的對帳由 fore-bot 自動建立，這頁改顯示特力對帳（對帳單＋待處理異常），不用一般的產生對帳單流程
+  const isHola = channelName === HOLA_CHANNEL_NAME;
+
+  useEffect(() => {
+    if (!authReady || !isHola) return;
+    let cancelled = false;
+    void (async () => {
+      const { data } = await getSupabaseSession();
+      const userId = data.session?.user?.id;
+      if (!userId) return;
+      const role = await fetchNormalizedUserProfileRole(userId);
+      if (!cancelled) setCanEditTestrite(isAdminOrManagerRole(role));
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, isHola]);
 
   async function markInvoiced(row: StatementRow) {
     const { error } = await supabase
@@ -230,18 +255,11 @@ export default function ChannelStatementsPage() {
   }
 
   function renderStatementActions(row: StatementRow, className: string) {
-    // 特力的對帳單由自動對帳建立（已經是已收款或異常），在「特力對帳」頁看明細、手動配對，這裡不提供收款／刪除
+    // 特力的對帳單由自動對帳建立（已經是已收款或異常），在 Hola 的對帳頁看明細、手動配對，這裡不提供收款／刪除
     if (isTestriteStatement(row.external_ref)) {
       return (
         <div className={cn("flex gap-1", className)}>
-          <Button
-            type="button"
-            variant="outline"
-            className="h-8 px-2.5 text-xs"
-            onClick={() => window.open("/?page=testrite", "_blank", "noopener,noreferrer")}
-          >
-            特力對帳
-          </Button>
+          <span className="text-xs text-muted-foreground">特力自動對帳</span>
         </div>
       );
     }
@@ -319,99 +337,113 @@ export default function ChannelStatementsPage() {
               <FileText className="h-4 w-4 mr-1" />
               通路訂單
             </Button>
-            <Button onClick={() => setCreateOpen(true)}>
-              <Plus className="h-4 w-4 mr-1" />
-              產生對帳單
-            </Button>
-          </div>
-        </div>
-
-        <p className="text-xs text-muted-foreground">
-          流程：產生對帳單（草稿）→ 列印／寄給通路商 → 標記已請款 → 收到款後登錄收款（可同時將訂單批次標為已結清）。
-          一張訂單只會出現在一張對帳單中；刪除對帳單後訂單可重新納入。
-        </p>
-
-        <div className="rounded-xl border border-border bg-card overflow-x-auto">
-          {/* 手機／平板（lg 以下）：卡片清單 */}
-          <div className="lg:hidden">
-            {loading ? (
-              <p className="py-8 text-center text-sm text-muted-foreground">載入中…</p>
-            ) : statements.length === 0 ? (
-              <p className="py-8 text-center text-sm text-muted-foreground">尚無對帳單，請點「產生對帳單」</p>
-            ) : (
-              <div className="grid grid-cols-1 items-start gap-2 p-3 md:grid-cols-2">
-                {statements.map((row) => (
-                  <div key={row.id} className="flex min-w-0 flex-col gap-1.5 rounded-lg border border-border bg-card p-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <p className="text-sm font-medium text-foreground">{formatMonthLabel(row.statement_month)}</p>
-                      {renderStatusBadge(row)}
-                    </div>
-                    <div className="flex items-baseline justify-between gap-2">
-                      <span className="text-xs tabular-nums text-muted-foreground">{row.line_count} 筆</span>
-                      <span className="text-sm font-semibold tabular-nums text-foreground">
-                        {formatAmount(row.total_amount)}
-                      </span>
-                    </div>
-                    {paidText(row) ? (
-                      <p className="text-xs tabular-nums text-muted-foreground">{paidText(row)}</p>
-                    ) : null}
-                    <div className="border-t border-border/60 pt-2">
-                      {renderStatementActions(row, "flex-wrap")}
-                    </div>
-                  </div>
-                ))}
-              </div>
+            {channelLoaded && !isHola && (
+              <Button onClick={() => setCreateOpen(true)}>
+                <Plus className="h-4 w-4 mr-1" />
+                產生對帳單
+              </Button>
             )}
           </div>
-
-          {/* 電腦（lg 以上）：表格 */}
-          <div className="hidden lg:block">
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>對帳月份</TableHead>
-                  <TableHead>狀態</TableHead>
-                  <TableHead className="text-right">筆數</TableHead>
-                  <TableHead className="text-right">總額</TableHead>
-                  <TableHead>收款</TableHead>
-                  <TableHead className="text-right">操作</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {loading ? (
-                  <TableRow>
-                    <TableCell colSpan={6} className="text-center text-muted-foreground py-8">
-                      載入中…
-                    </TableCell>
-                  </TableRow>
-                ) : statements.length === 0 ? (
-                  <TableRow>
-                    <TableCell colSpan={6} className="text-center text-muted-foreground py-8">
-                      尚無對帳單，請點「產生對帳單」
-                    </TableCell>
-                  </TableRow>
-                ) : (
-                  statements.map((row) => (
-                    <TableRow key={row.id}>
-                      <TableCell className="font-medium whitespace-nowrap">
-                        {formatMonthLabel(row.statement_month)}
-                      </TableCell>
-                      <TableCell>{renderStatusBadge(row)}</TableCell>
-                      <TableCell className="text-right tabular-nums">{row.line_count}</TableCell>
-                      <TableCell className="text-right tabular-nums font-medium whitespace-nowrap">
-                        {formatAmount(row.total_amount)}
-                      </TableCell>
-                      <TableCell className="text-xs text-muted-foreground whitespace-nowrap">
-                        {paidText(row) ?? "—"}
-                      </TableCell>
-                      <TableCell className="text-right">{renderStatementActions(row, "flex-nowrap justify-end")}</TableCell>
-                    </TableRow>
-                  ))
-                )}
-              </TableBody>
-            </Table>
-          </div>
         </div>
+
+        {isHola ? (
+          <>
+            <p className="text-xs text-muted-foreground">
+              {"特力（HOLA）由 fore-bot 自動對帳：每月 5 日把銀行電匯對帳單寫成對帳單（每筆匯款一張），驗算通過記為已對帳、" +
+                "對到的訂單自動標記已結清；每天 08:00 檢查已出貨未驗收等異常。對不到 ERP 訂單的 PO 在明細裡手動配對。"}
+            </p>
+            <TestritePage canEdit={canEditTestrite} />
+          </>
+        ) : (
+          <>
+          <p className="text-xs text-muted-foreground">
+            流程：產生對帳單（草稿）→ 列印／寄給通路商 → 標記已請款 → 收到款後登錄收款（可同時將訂單批次標為已結清）。
+            一張訂單只會出現在一張對帳單中；刪除對帳單後訂單可重新納入。
+          </p>
+
+          <div className="rounded-xl border border-border bg-card overflow-x-auto">
+            {/* 手機／平板（lg 以下）：卡片清單 */}
+            <div className="lg:hidden">
+              {loading ? (
+                <p className="py-8 text-center text-sm text-muted-foreground">載入中…</p>
+              ) : statements.length === 0 ? (
+                <p className="py-8 text-center text-sm text-muted-foreground">尚無對帳單，請點「產生對帳單」</p>
+              ) : (
+                <div className="grid grid-cols-1 items-start gap-2 p-3 md:grid-cols-2">
+                  {statements.map((row) => (
+                    <div key={row.id} className="flex min-w-0 flex-col gap-1.5 rounded-lg border border-border bg-card p-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="text-sm font-medium text-foreground">{formatMonthLabel(row.statement_month)}</p>
+                        {renderStatusBadge(row)}
+                      </div>
+                      <div className="flex items-baseline justify-between gap-2">
+                        <span className="text-xs tabular-nums text-muted-foreground">{row.line_count} 筆</span>
+                        <span className="text-sm font-semibold tabular-nums text-foreground">
+                          {formatAmount(row.total_amount)}
+                        </span>
+                      </div>
+                      {paidText(row) ? (
+                        <p className="text-xs tabular-nums text-muted-foreground">{paidText(row)}</p>
+                      ) : null}
+                      <div className="border-t border-border/60 pt-2">
+                        {renderStatementActions(row, "flex-wrap")}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* 電腦（lg 以上）：表格 */}
+            <div className="hidden lg:block">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>對帳月份</TableHead>
+                    <TableHead>狀態</TableHead>
+                    <TableHead className="text-right">筆數</TableHead>
+                    <TableHead className="text-right">總額</TableHead>
+                    <TableHead>收款</TableHead>
+                    <TableHead className="text-right">操作</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {loading ? (
+                    <TableRow>
+                      <TableCell colSpan={6} className="text-center text-muted-foreground py-8">
+                        載入中…
+                      </TableCell>
+                    </TableRow>
+                  ) : statements.length === 0 ? (
+                    <TableRow>
+                      <TableCell colSpan={6} className="text-center text-muted-foreground py-8">
+                        尚無對帳單，請點「產生對帳單」
+                      </TableCell>
+                    </TableRow>
+                  ) : (
+                    statements.map((row) => (
+                      <TableRow key={row.id}>
+                        <TableCell className="font-medium whitespace-nowrap">
+                          {formatMonthLabel(row.statement_month)}
+                        </TableCell>
+                        <TableCell>{renderStatusBadge(row)}</TableCell>
+                        <TableCell className="text-right tabular-nums">{row.line_count}</TableCell>
+                        <TableCell className="text-right tabular-nums font-medium whitespace-nowrap">
+                          {formatAmount(row.total_amount)}
+                        </TableCell>
+                        <TableCell className="text-xs text-muted-foreground whitespace-nowrap">
+                          {paidText(row) ?? "—"}
+                        </TableCell>
+                        <TableCell className="text-right">{renderStatementActions(row, "flex-nowrap justify-end")}</TableCell>
+                      </TableRow>
+                    ))
+                  )}
+                </TableBody>
+              </Table>
+            </div>
+          </div>
+          </>
+        )}
       </div>
 
       <CreateStatementDialog
