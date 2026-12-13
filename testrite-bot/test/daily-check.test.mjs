@@ -19,6 +19,7 @@ import {
   shortStore,
 } from "../lib/daily-check.mjs";
 import { createTelegram, splitMessage } from "../lib/telegram.mjs";
+import { EXIT_ALREADY_NOTIFIED } from "../lib/schedule.mjs";
 import { createErpClient, inList } from "../lib/erp.mjs";
 import { addDays, isoDate, taipeiToday } from "../lib/legacy.mjs";
 import { runDailyCheck } from "../daily-check.mjs";
@@ -555,7 +556,7 @@ test("每日檢查（模擬站＋模擬 ERP）：試跑不寫入、正式跑通�
 test("每日檢查：ERP 出錯時推一則失敗通知，不寫入任何異常", { skip, timeout: 180_000 }, async () => {
   await withEnv({ tables: erpTables(), failTables: ["testrite_alerts"] }, async ({ run, erp }) => {
     const result = await run();
-    assert.equal(result.status, 1);
+    assert.equal(result.status, EXIT_ALREADY_NOTIFIED, "推過失敗通知要用結束碼 3，排程才不會再推一次");
     assert.match(result.stderr, /ERP GET testrite_alerts 失敗（HTTP 500）/);
     assert.ok(!result.stderr.includes(erp.key));
     assert.equal(erp.telegram.messages.length, 1);

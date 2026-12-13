@@ -1,0 +1,20 @@
+# 特力每日異常檢查。由 testrite-daily.timer 每天 08:00（台北）啟動。
+# 用 deploy/install-schedule.sh 安裝，範本裡的佔位字會換成這台主機的實際值；不要直接改 /etc/systemd/system 裡的檔案。
+[Unit]
+Description=特力（HOLA）每日異常檢查
+Wants=network-online.target
+After=network-online.target
+# 沒跑完（逾時、被停掉、唯讀保護擋下請求等）推 Telegram
+OnFailure=testrite-failure@%N.service
+
+[Service]
+Type=oneshot
+User=@RUN_USER@
+WorkingDirectory=@BOT_DIR@
+UMask=0077
+# 和月結共用一把鎖：開機補跑時兩個可能同時觸發，不要同時登入特力。等 30 分鐘還拿不到鎖就放棄（結束碼 75）
+ExecStart=/usr/bin/flock --wait 1800 --conflict-exit-code 75 /run/lock/testrite-bot.lock @NODE@ daily-check.mjs
+# 平常 5～15 分鐘；卡住超過 45 分鐘就停掉（連 Chromium 一起）
+TimeoutStartSec=45min
+NoNewPrivileges=yes
+PrivateTmp=yes

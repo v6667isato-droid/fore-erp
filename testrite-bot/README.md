@@ -47,6 +47,8 @@
 | `daily-check.mjs` | 第 4 步：每日異常檢查（`npm run daily-check`） |
 | `reports.mjs` | 第 5 步：下載並解析電匯對帳單、應付帳款對帳單、到貨率明細表（`npm run reports`） |
 | `monthly.mjs` | 第 6 步：每月對帳，寫入 `channel_statements`、標記收款、推月結摘要（`npm run monthly`） |
+| `deploy/install-schedule.sh`、`deploy/systemd/` | 第 8 步：systemd 排程（每日 08:00、每月 5 日 09:00，台北時間） |
+| `scheduled-failure.mjs`、`lib/schedule.mjs` | 第 8 步：排程沒跑完時推 Telegram（逾時、被停掉、唯讀保護擋下請求等） |
 | `test/` | 單元測試＋模擬特力站、模擬 ERP／Telegram 的整合測試（`npm test`） |
 
 ## 在 fore-bot 主機上安裝（第一次）
@@ -85,6 +87,8 @@ mv ~/fore-bot/.env ~/fore-erp/testrite-bot/.env && chmod 600 ~/fore-erp/testrite
 ```bash
 cd ~/fore-erp && git pull && cd testrite-bot && npm ci
 ```
+更新後排程會自動用新版程式。只有 `deploy/systemd/` 的排程檔有改、或 node 換了路徑時，要再跑一次
+`bash deploy/install-schedule.sh`。
 
 ## 指令
 
@@ -214,6 +218,47 @@ cd ~/fore-erp && git pull && cd testrite-bot && npm ci
 - 和謝木木共用同一組表，但邏輯都在 `monthly.mjs`／`lib/monthly.mjs`。特力的明細是 `goods` 等類型，
   謝木木產生對帳單時找的是 `order` 類型的明細，互不影響。
 - 完整結果存成 `output/monthly-*.json`（權限 600），下載的電匯對帳單存在 `output/reports/`。
+
+## 排程（第 8 步）
+
+用 systemd timer，排程時間直接寫台北時間（`Asia/Taipei`），主機時區維持 UTC，不用改。
+
+| 排程 | 時間（台北） | 執行 | 時間上限 |
+|---|---|---|---|
+| `testrite-daily.timer` | 每天 08:00 | `daily-check.mjs`（正式跑） | 45 分鐘 |
+| `testrite-monthly.timer` | 每月 5 日 09:00 | `monthly.mjs`（正式跑） | 60 分鐘 |
+
+- **錯過會補跑：** 主機剛好關機錯過的話，開機後補跑一次（`Persistent=true`）。月結不會重複建立已經有的匯款。
+- **不會同時登入特力：** 兩個排程共用一把鎖（`/run/lock/testrite-bot.lock`），後到的等前一個跑完；
+  等 30 分鐘還拿不到就放棄（結束碼 75）。手動跑 `npm run …` 不經過這把鎖，避開 08:00 和 5 日 09:00 就好。
+- **沒跑完會通知：** 每日檢查、月結自己抓到的錯誤會推「❌ 特力每日檢查失敗」「❌ 特力月結失敗」，
+  並用結束碼 3 結束。其他情況由 `testrite-failure@.service` 補推「❌ … 沒有跑完」：
+  超過時間上限被停掉、記憶體不足、唯讀保護擋下請求（結束碼 2）、等不到鎖、程式在 Telegram 設定好之前就失敗。
+  每日檢查沒有新的異常時本來就不推播，所以「沒收到訊息」是正常的。
+- **用平常登入的帳號跑**（不是 root），讀同一份 `.env`；執行紀錄在 systemd 的 journal，
+  結果檔照樣存在 `output/`（權限 600）。
+
+**安裝或更新**（用平常登入的帳號，不要加 sudo；需要時腳本自己會用 sudo）
+```bash
+cd ~/fore-erp/testrite-bot && bash deploy/install-schedule.sh
+```
+裝之前想先看設定檔：`bash deploy/install-schedule.sh --print`。
+
+**確認失敗通知送得出去**（會推一則「🔔 測試」到 Telegram）
+```bash
+bash deploy/install-schedule.sh --test-notify
+```
+
+**常用指令**
+
+| 指令 | 說明 |
+|---|---|
+| `systemctl list-timers 'testrite-*'` | 看下次、上次什麼時候跑 |
+| `journalctl -u testrite-daily -n 200 --no-pager` | 看每日檢查最近的執行紀錄（月結把 `daily` 換成 `monthly`） |
+| `systemctl status testrite-daily` | 看上次跑完的狀態、結束碼 |
+| `sudo systemctl start testrite-daily` | 現在立刻跑一次每日檢查（正式跑，和排程一樣；跑完才回到提示字元） |
+| `sudo systemctl disable --now testrite-daily.timer` | 暫停每日檢查排程（恢復：`enable --now`） |
+| `bash deploy/install-schedule.sh --uninstall` | 移除排程 |
 
 ## 之後要做（8 個步驟完成後）
 

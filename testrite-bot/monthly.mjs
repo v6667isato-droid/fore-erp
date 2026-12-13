@@ -34,6 +34,7 @@ import {
   saveStatement,
 } from "./lib/erp.mjs";
 import { createTelegram } from "./lib/telegram.mjs";
+import { EXIT_ALREADY_NOTIFIED } from "./lib/schedule.mjs";
 import {
   FEE_COVERAGE_LAG_MONTHS,
   LINE_LABEL,
@@ -295,14 +296,16 @@ async function main() {
   else if (report.telegram.status === "failed") process.exitCode = 1;
 }
 
-/** 失敗時也推一則 Telegram，避免月結默默沒跑 */
+/** 失敗時也推一則 Telegram（回傳有沒有推出去），避免月結默默沒跑 */
 async function notifyFailure(error) {
-  if (!error.telegram || error.dryRun) return;
+  if (!error.telegram || error.dryRun) return false;
   const reason = error.name === "LoginError" ? error.message : redactText(error.message.split("\n")[0]);
   try {
     await error.telegram.send(`❌ 特力月結失敗\n${reason}\n請到 fore-bot 看執行紀錄`);
+    return true;
   } catch (sendError) {
     console.error(`（失敗通知也送不出去：${redactText(sendError.message)}）`);
+    return false;
   }
 }
 
@@ -310,7 +313,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   main().catch(async (error) => {
     console.error(`❌ ${error.name === "LoginError" ? error.message : redactText(error.message.split("\n")[0])}`);
     if (error.details) console.error(error.details.split("\n").map((line) => redactText(line)).join("\n"));
-    await notifyFailure(error);
-    process.exit(1);
+    // 推出去了就用結束碼 3，排程的失敗通知（scheduled-failure.mjs）不會重複推
+    process.exit((await notifyFailure(error)) ? EXIT_ALREADY_NOTIFIED : 1);
   });
 }
