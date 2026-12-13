@@ -13,7 +13,7 @@ export async function POST(request: Request) {
   try {
     const { data: order, error: orderErr } = await client
       .from("orders")
-      .select("id, order_date, expected_delivery_date, shipping_address, internal_notes, status, explanation_image_url")
+      .select("id, order_date, expected_delivery_date, shipping_address, internal_notes, external_po_number, status, explanation_image_url")
       .eq("id", orderId)
       .eq("customer_id", identity.customer_id)
       .is("deleted_at", null)

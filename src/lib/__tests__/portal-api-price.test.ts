@@ -6,6 +6,7 @@ import {
   portalItemsNeedQuote,
   pricePortalItems,
   readPortalExplanationImages,
+  readPortalOrderFields,
   type PortalPrevItemRow,
 } from "@/lib/portal-api";
 
@@ -252,5 +253,24 @@ describe("readPortalExplanationImages（製作圖）", () => {
     });
     const legacy = "https://old.example/legacy.png";
     expect(readPortalExplanationImages([{ url: legacy }], new Set([legacy])).ok).toBe(true);
+  });
+});
+
+describe("readPortalOrderFields：貴司訂單編號（external_po_number）", () => {
+  it("沒有送這個欄位 → undefined（編輯時不動原本的值）", () => {
+    const f = readPortalOrderFields({ expected_delivery_date: "2027-01-15" });
+    expect(f.external_po_number).toBeUndefined();
+    expect(f.external_po_number_error).toBeNull();
+  });
+
+  it("全形轉半形、去空白；空白 → null", () => {
+    expect(readPortalOrderFields({ external_po_number: " ＸＭ-2026 119 " }).external_po_number).toBe("XM-2026119");
+    expect(readPortalOrderFields({ external_po_number: "   " }).external_po_number).toBeNull();
+    expect(readPortalOrderFields({ external_po_number: 123 }).external_po_number).toBeNull();
+  });
+
+  it("太長 → 回傳錯誤", () => {
+    const f = readPortalOrderFields({ external_po_number: "A".repeat(41) });
+    expect(f.external_po_number_error).toContain("最多");
   });
 });

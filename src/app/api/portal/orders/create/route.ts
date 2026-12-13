@@ -32,6 +32,9 @@ export async function POST(request: Request) {
   if (!fields.expected_delivery_date) {
     return NextResponse.json({ error: "missing_delivery_date" }, { status: 400 });
   }
+  if (fields.external_po_number_error) {
+    return NextResponse.json({ error: "bad_channel_order_number" }, { status: 400 });
+  }
 
   const images = readPortalExplanationImages(body?.explanation_images);
   if (!images.ok) {
@@ -68,6 +71,7 @@ export async function POST(request: Request) {
         shipping_contact_phone: fields.shipping_contact_phone,
         shipping_address: fields.shipping_address,
         internal_notes: fields.internal_notes,
+        external_po_number: fields.external_po_number ?? null,
         explanation_image_url: images.value ?? null,
         source: "portal",
       })

@@ -44,7 +44,7 @@ import {
 const REQUIRED_FIELDS = ["po_number", "store", "order_date", "receipt_date", "status", "invoice_no"];
 
 const BACKFILL_REASON = {
-  no_po: "備註裡沒有「訂單編號」＋10 位數",
+  no_po: "欄位空白，備註裡也沒有「訂單編號」＋10 位數",
   multiple_po: "備註裡有多個 PO 號",
   duplicate_po: "這個 PO 號已經在別張訂單上",
 };
@@ -180,7 +180,9 @@ export function formatReport(report, { user } = {}) {
     out.push(`PO 號回填：${report.erp.backfilled.map((b) => `${b.order_number} → ${b.po}`).join("、")}${report.dryRun ? "（試跑，沒有寫入）" : ""}`);
   }
   for (const s of report.erp.backfillSkipped) {
-    out.push(`PO 號待人工補：${s.order_number}（${BACKFILL_REASON[s.reason]}${s.pos.length ? `：${s.pos.join("、")}` : ""}）`);
+    out.push(
+      `通路訂貨單號待補：${s.order_number}（${BACKFILL_REASON[s.reason]}${s.pos.length ? `：${s.pos.join("、")}` : ""}）→ 到 ERP 訂單填「通路訂貨單號」`,
+    );
   }
   out.push("");
 

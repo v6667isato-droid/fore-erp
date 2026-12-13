@@ -8,6 +8,7 @@ import {
   type ExplanationImage,
 } from "@/lib/explanation-images";
 import { CUSTOM_ITEM_CATEGORIES } from "@/lib/portal-order-rules";
+import { normalizeChannelOrderNumber, validateChannelOrderNumber } from "@/lib/channel-order-number";
 
 /**
  * /api/portal/* 共用：orders / order_items / work_orders 已啟用 RLS，
@@ -539,6 +540,13 @@ export function readPortalOrderFields(raw: unknown): {
   shipping_contact_phone: string | null;
   shipping_address: string | null;
   internal_notes: string | null;
+  /**
+   * 通路訂貨單號（通路自己的訂單編號，寫入 orders.external_po_number）：
+   * 全形轉半形、去空白；空白＝null。沒有送這個欄位時是 undefined（編輯時不動原本的值，舊版頁面送來也不會被清掉）。
+   */
+  external_po_number: string | null | undefined;
+  /** 通路訂貨單號格式不對時的錯誤（目前只限長度） */
+  external_po_number_error: string | null;
 } {
   const o = (raw ?? {}) as Record<string, unknown>;
   const str = (key: string) => {
@@ -547,6 +555,11 @@ export function readPortalOrderFields(raw: unknown): {
     const s = v.trim();
     return s === "" ? null : v;
   };
+  const rawChannelOrderNumber = o.external_po_number;
+  const channelOrderNumber =
+    rawChannelOrderNumber === undefined
+      ? undefined
+      : normalizeChannelOrderNumber(typeof rawChannelOrderNumber === "string" ? rawChannelOrderNumber : "") || null;
   return {
     order_date: str("order_date"),
     expected_delivery_date: str("expected_delivery_date"),
@@ -554,5 +567,9 @@ export function readPortalOrderFields(raw: unknown): {
     shipping_contact_phone: str("shipping_contact_phone"),
     shipping_address: str("shipping_address"),
     internal_notes: str("internal_notes"),
+    external_po_number: channelOrderNumber,
+    external_po_number_error: channelOrderNumber
+      ? validateChannelOrderNumber(channelOrderNumber, null)
+      : null,
   };
 }

@@ -228,7 +228,7 @@ export function evaluate({ rows, orders, today, options = {} }) {
       order_id: deleted?.id ?? null,
       message: deleted
         ? `${g.store} PO ${g.po}，ERP 的 ${deleted.order_number} 已刪除，特力仍是「${status}」→ 確認要復原 ERP 訂單，還是請特力取消`
-        : `${g.store} PO ${g.po}，${shortDate(g.orderDate)} 下單，ERP 找不到 → 到 ERP 建立訂單，備註寫「訂單編號：${g.po}」`,
+        : `${g.store} PO ${g.po}，${shortDate(g.orderDate)} 下單，ERP 找不到 → 到 ERP 建立訂單，「通路訂貨單號」填 ${g.po}`,
       detail: {
         store: g.store,
         order_date: g.orderDate,

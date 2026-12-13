@@ -22,6 +22,12 @@ import { serializeExplanationImages } from "@/lib/explanation-images";
 import { CUSTOM_ITEM_CATEGORIES } from "@/lib/portal-order-rules";
 import { toNumericText } from "@/lib/numeric-input";
 import {
+  channelOrderNumberHint,
+  isHolaChannel,
+  normalizeChannelOrderNumber,
+  validateChannelOrderNumber,
+} from "@/lib/channel-order-number";
+import {
   planOrderItemSave,
   workOrderPatch,
   type WorkOrderFormFields,
@@ -440,6 +446,14 @@ function OrderFormDialog({
   /** 發票公司抬頭／統編：選客戶時自動帶入客戶主檔，仍可手動修改 */
   const [invoiceTitle, setInvoiceTitle] = useState<string>("");
   const [invoiceTaxId, setInvoiceTaxId] = useState<string>("");
+  /** 通路訂貨單號（orders.external_po_number）：輸入中的原始文字，儲存時才正規化 */
+  const [channelOrderNumber, setChannelOrderNumber] = useState<string>(
+    () => initialOrder?.external_po_number ?? ""
+  );
+  /** 通路 id → 名稱（判斷是不是特力、要不要檢查 10 位數） */
+  const [channelNames, setChannelNames] = useState<Map<string, string>>(() => new Map());
+  /** 同一個通路已經用了這個通路訂貨單號的其他訂單（訂單編號） */
+  const [duplicateChannelOrders, setDuplicateChannelOrders] = useState<string[]>([]);
   const [internalNotes, setInternalNotes] = useState<string>(
     ""
   );
@@ -572,6 +586,52 @@ function OrderFormDialog({
     };
   }, []);
 
+  // 讀取通路名稱（表單掛載時載入一次）：通路訂貨單號的提示與格式檢查要知道是不是特力
+  useEffect(() => {
+    let cancelled = false;
+    async function loadChannels() {
+      const { data, error } = await supabase.from("channels").select("id, name");
+      if (error || !data || cancelled) return;
+      const rows = data as { id: string; name: string | null }[];
+      setChannelNames(new Map(rows.map((row) => [String(row.id), String(row.name ?? "")])));
+    }
+    void loadChannels();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const selectedChannelId = customers.find((c) => c.id === customerId)?.channel_id ?? null;
+  const selectedChannelName = selectedChannelId ? channelNames.get(selectedChannelId) ?? null : null;
+  const normalizedChannelOrderNumber = normalizeChannelOrderNumber(channelOrderNumber);
+  const channelOrderNumberError = validateChannelOrderNumber(normalizedChannelOrderNumber, selectedChannelName);
+  /** 客戶屬於某個通路才顯示；直客沒有通路訂貨單號，但已經有值的舊資料照樣顯示，才看得到、改得掉 */
+  const showChannelOrderNumber = Boolean(selectedChannelId) || normalizedChannelOrderNumber !== "";
+
+  // 同一個通路已經有訂單用了這個號碼：輸入停下來 0.4 秒後查一次，顯示提醒（儲存時再確認一次）
+  useEffect(() => {
+    setDuplicateChannelOrders([]);
+    if (!normalizedChannelOrderNumber || !selectedChannelId || channelOrderNumberError) return;
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      let query = supabase
+        .from("orders")
+        .select("id, order_number, customers!inner(channel_id)")
+        .eq("external_po_number", normalizedChannelOrderNumber)
+        .eq("customers.channel_id", selectedChannelId)
+        .is("deleted_at", null);
+      if (initialOrder?.id) query = query.neq("id", initialOrder.id);
+      const { data, error } = await query;
+      if (cancelled || error || !data) return;
+      const rows = data as { order_number: string | null }[];
+      setDuplicateChannelOrders(rows.map((row) => String(row.order_number ?? "")).filter(Boolean));
+    }, 400);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [normalizedChannelOrderNumber, selectedChannelId, channelOrderNumberError, initialOrder?.id]);
+
   useEffect(() => {
     if (initialOrder) {
       setCustomerId(initialOrder.customer_id ?? "");
@@ -581,6 +641,7 @@ function OrderFormDialog({
       setPaymentStatus(initialOrder.payment_status);
       setOrderExplanationImages(parseExplanationImages(initialOrder.explanation_image_url));
       setInternalNotes(initialOrder.internal_notes ?? "");
+      setChannelOrderNumber(initialOrder.external_po_number ?? "");
       setDraftOrderNumber(initialOrder.order_number);
       setDiscountTotal(orderDiscountSubtotalField(initialOrder));
       setDiscountLocked(true);
@@ -632,6 +693,8 @@ function OrderFormDialog({
     setInvoiceTitle("");
     setInvoiceTaxId("");
     setInternalNotes("");
+    setChannelOrderNumber("");
+    setDuplicateChannelOrders([]);
     setOrderExplanationImages([]);
     const blankItems: OrderItemInput[] = [
       {
@@ -1276,6 +1339,19 @@ function OrderFormDialog({
       toast.error("請至少新增一筆有效的品項");
       return;
     }
+    if (channelOrderNumberError) {
+      toast.error(channelOrderNumberError);
+      return;
+    }
+    if (
+      normalizedChannelOrderNumber &&
+      duplicateChannelOrders.length > 0 &&
+      !window.confirm(
+        `通路訂貨單號 ${normalizedChannelOrderNumber} 已經用在 ${duplicateChannelOrders.join("、")}，確定還要儲存嗎？`
+      )
+    ) {
+      return;
+    }
 
     setSaving(true);
     try {
@@ -1314,6 +1390,7 @@ function OrderFormDialog({
         invoice_tax_id: invoiceTaxId.trim() || null,
         internal_notes: internalNotes || null,
         explanation_image_url: serializeExplanationImages(orderExplanationImages),
+        external_po_number: normalizedChannelOrderNumber || null,
       };
 
       const hasOrderId =
@@ -1844,6 +1921,41 @@ function OrderFormDialog({
                     )}
                   </div>
                 </div>
+                {showChannelOrderNumber ? (
+                  <div className="flex min-w-0 flex-col gap-1.5 sm:max-w-sm">
+                    <label htmlFor="order-channel-order-number" className={ledgerLabelZh}>
+                      通路訂貨單號
+                    </label>
+                    {readOnly ? (
+                      <div id="order-channel-order-number" className={`${viewFieldClass} font-mono tabular-nums`}>
+                        {normalizedChannelOrderNumber || "—"}
+                      </div>
+                    ) : (
+                      <input
+                        id="order-channel-order-number"
+                        type="text"
+                        inputMode={isHolaChannel(selectedChannelName) ? "numeric" : "text"}
+                        autoComplete="off"
+                        value={channelOrderNumber}
+                        onChange={(e) => setChannelOrderNumber(e.target.value)}
+                        onBlur={() => setChannelOrderNumber(normalizedChannelOrderNumber)}
+                        placeholder={channelOrderNumberHint(selectedChannelName)}
+                        aria-invalid={channelOrderNumberError ? true : undefined}
+                        aria-describedby="order-channel-order-number-help"
+                        className={`${ledgerIn} font-mono tabular-nums`}
+                      />
+                    )}
+                    <div id="order-channel-order-number-help" aria-live="polite">
+                      {!readOnly && channelOrderNumberError ? (
+                        <p className="text-xs text-destructive">{channelOrderNumberError}</p>
+                      ) : duplicateChannelOrders.length > 0 ? (
+                        <p className="text-xs text-amber-700 dark:text-amber-500">
+                          {duplicateChannelOrders.join("、")} 已經用了這個號碼
+                        </p>
+                      ) : null}
+                    </div>
+                  </div>
+                ) : null}
               </section>
 
                 <section className={`${ledgerCard} space-y-3`}>

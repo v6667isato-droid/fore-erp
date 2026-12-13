@@ -220,7 +220,7 @@ export const ALERT_KIND_META: Record<string, AlertKindMeta> = {
   shipped_not_received: { code: "A", label: "已出貨未驗收", action: "聯絡店家補驗收；8 週內的訂單可以申請不扣款" },
   cancelled_in_production: { code: "F", label: "特力已取消，ERP 還在做", action: "確認是否停工，或和店家確認是否重新下單" },
   delivery_penalty: { code: "E", label: "到貨率扣款", action: "到「每週到貨率暨延誤交貨扣款明細表」確認是哪張 PO；8 週內可申請不扣款" },
-  missing_in_erp: { code: "D", label: "特力有、ERP 沒有", action: "到 ERP 建立訂單，內部備註寫「訂單編號：PO 號」" },
+  missing_in_erp: { code: "D", label: "特力有、ERP 沒有", action: "到 ERP 建立訂單，「通路訂貨單號」填 PO 號" },
   received_no_invoice: { code: "C", label: "已驗收未開發票", action: "開發票；越晚開，入帳和收款就越晚" },
   due_not_shipped: { code: "B", label: "交期快到還沒出貨", action: "提早改期或趕工，避免被扣 20%" },
 };

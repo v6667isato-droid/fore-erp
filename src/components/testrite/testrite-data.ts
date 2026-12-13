@@ -1,10 +1,11 @@
 "use client";
 
 import { supabase } from "@/lib/supabase";
+import { HOLA_CHANNEL_NAME } from "@/lib/channel-order-number";
 import { TESTRITE_STATEMENT_PREFIX, type MatchableOrder, type TestriteLine } from "@/lib/testrite-recon";
 
-/** 和 testrite-bot 一樣：通路名稱是「Hola」 */
-export const HOLA_CHANNEL_NAME = "Hola";
+/** 和 testrite-bot 一樣：通路名稱是「Hola」（定義在 channel-order-number，訂單表單也用） */
+export { HOLA_CHANNEL_NAME };
 
 export interface TestriteStatement {
   id: string;

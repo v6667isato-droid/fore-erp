@@ -28,6 +28,8 @@ interface PrintOrder {
   invoice_title?: string | null;
   invoice_tax_id?: string | null;
   internal_notes?: string | null;
+  /** 通路訂貨單號（orders.external_po_number）：特力 PO 號等，沒有為 null */
+  external_po_number?: string | null;
   /** 稅金外加：總金額另加 5% 營業稅 */
   tax_extra: boolean;
   /** 稅金外加時的營業稅額（已含在 total_amount 內） */
@@ -160,7 +162,7 @@ export default function PrintOrderPage() {
         const { data: orderRow, error: orderErr } = await supabase
           .from("orders")
           .select(
-            "id, order_number, order_date, expected_delivery_date, status, total_amount, deposit_amount, shipping_fee, explanation_image_url, shipping_address, shipping_contact_name, shipping_contact_phone, shipping_has_elevator, invoice_title, invoice_tax_id, internal_notes, tax_extra, tax_extra_amount, quote_includes_tax, customer_id, customers(name, customer_type)"
+            "id, order_number, order_date, expected_delivery_date, status, total_amount, deposit_amount, shipping_fee, explanation_image_url, shipping_address, shipping_contact_name, shipping_contact_phone, shipping_has_elevator, invoice_title, invoice_tax_id, internal_notes, external_po_number, tax_extra, tax_extra_amount, quote_includes_tax, customer_id, customers(name, customer_type)"
           )
           .eq("id", safeOrderId)
           .single();
@@ -433,6 +435,7 @@ export default function PrintOrderPage() {
           invoice_title: orderRow.invoice_title ?? null,
           invoice_tax_id: orderRow.invoice_tax_id ?? null,
           internal_notes: orderRow.internal_notes ?? null,
+          external_po_number: orderRow.external_po_number?.trim() || null,
           tax_extra: Boolean(orderRow.tax_extra),
           tax_extra_amount: taxExtraAmount,
           quote_includes_tax: Boolean(orderRow.quote_includes_tax),
@@ -576,6 +579,12 @@ export default function PrintOrderPage() {
               <div className="grid grid-cols-[52px_1fr] gap-x-2 gap-y-1.5 text-xs">
                 <span className="text-gray-500">訂單編號</span>
                 <span className="text-gray-900 whitespace-nowrap">{order.order_number}</span>
+                {order.external_po_number ? (
+                  <>
+                    <span className="text-gray-500">通路單號</span>
+                    <span className="text-gray-900 whitespace-nowrap">{order.external_po_number}</span>
+                  </>
+                ) : null}
                 <span className="text-gray-500">訂單日期</span>
                 <span className="text-gray-900">{formattedDate(order.order_date)}</span>
                 {order.expected_delivery_date && (

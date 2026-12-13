@@ -148,7 +148,7 @@ test("D 特力有、ERP 沒有：找不到、或只有已刪除的訂單；已�
   assert.deepEqual(kinds(findings), [`${KIND.D}:1000000001`, `${KIND.D}:1000000002`]);
   const missing = findings.find((f) => f.external_ref === "1000000001");
   assert.equal(missing.order_id, null);
-  assert.equal(missing.message, "新莊店 PO 1000000001，12/2 下單，ERP 找不到 → 到 ERP 建立訂單，備註寫「訂單編號：1000000001」");
+  assert.equal(missing.message, "新莊店 PO 1000000001，12/2 下單，ERP 找不到 → 到 ERP 建立訂單，「通路訂貨單號」填 1000000001");
   const deleted = findings.find((f) => f.external_ref === "1000000002");
   assert.match(deleted.message, /ERP 的 ORD-DEL 已刪除，特力仍是「訂單未驗收」/);
 });
@@ -486,7 +486,7 @@ test("每日檢查（模擬站＋模擬 ERP）：試跑不寫入、正式跑通�
     assert.equal(dry.status, 0, `${dry.stderr}\n${dry.stdout}`);
     assert.match(dry.stdout, /試跑，沒有送出/);
     assert.match(dry.stdout, /PO 號回填：ORD-N → 1105707574（試跑，沒有寫入）/);
-    assert.match(dry.stdout, /PO 號待人工補：ORD-X（備註裡沒有「訂單編號」＋10 位數）/);
+    assert.match(dry.stdout, /通路訂貨單號待補：ORD-X（欄位空白，備註裡也沒有「訂單編號」＋10 位數）→ 到 ERP 訂單填「通路訂貨單號」/);
     assert.equal(erp.db.testrite_alerts.length, 0);
     assert.equal(erp.telegram.messages.length, 0);
     assert.equal(erp.db.orders.find((o) => o.id === "o-N").external_po_number, null);
