@@ -19,6 +19,7 @@ import {
   Boxes,
   ScrollText,
   Wallet,
+  FileCheck,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -39,6 +40,7 @@ import { CompanyCalendarPage } from "@/components/company-calendar-page";
 import { CostStatisticsTabs } from "@/components/cost-statistics-tabs";
 import { AccountingPage } from "@/components/accounting/accounting-page";
 import { InvestmentsPage } from "@/components/investments/investments-page";
+import { TestritePage } from "@/components/testrite/testrite-page";
 import {
   ThemeToggle,
   applyColorTheme,
@@ -59,6 +61,7 @@ import { isInvestOwner } from "@/lib/invest-client";
 type Page =
   | "dashboard"
   | "orders"
+  | "testrite"
   | "kanban"
   | "inventory"
   | "procurement"
@@ -103,6 +106,7 @@ const navItems: { id: Page; label: string; icon: React.ElementType }[] = [
   { id: "journal", label: "官網日誌", icon: Newspaper },
   { id: "customers", label: "客戶資料", icon: Users },
   { id: "orders", label: "訂單管理", icon: ShoppingCart },
+  { id: "testrite", label: "特力對帳", icon: FileCheck },
   { id: "kanban", label: "生產管理", icon: Package },
   { id: "inventory", label: "零件庫存", icon: Boxes },
   { id: "procurement", label: "採購管理", icon: ShoppingCart },
@@ -656,6 +660,7 @@ export default function DashboardShell() {
                   initialOpenOrderId={resolvedInitialOpenOrderId ?? undefined}
                 />
               )}
+              {activePage === "testrite" && <TestritePage canEdit={isErpEditorRole(userRole)} />}
               {activePage === "kanban" && <WorkOrdersPage />}
               {activePage === "inventory" && userRole === "admin" && (
                 <InventoryPage isAdmin />

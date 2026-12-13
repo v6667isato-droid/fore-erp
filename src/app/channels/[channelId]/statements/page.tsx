@@ -20,8 +20,10 @@ import { cn } from "@/lib/utils";
 import { useRequireAuth } from "@/lib/use-require-auth";
 import { NumericInput } from "@/components/ui/numeric-input";
 import { toNumericText } from "@/lib/numeric-input";
+import { isTestriteStatement } from "@/lib/testrite-recon";
 
-type StatementStatus = "草稿" | "已請款" | "已收款";
+/** 異常：特力自動對帳驗算沒過（特力的對帳單在「特力對帳」頁處理） */
+type StatementStatus = "草稿" | "已請款" | "已收款" | "異常";
 
 interface StatementRow {
   id: string;
@@ -33,6 +35,8 @@ interface StatementRow {
   notes: string | null;
   created_at: string | null;
   line_count: number;
+  /** 特力自動對帳建立的對帳單是「testrite:…」 */
+  external_ref: string | null;
 }
 
 interface StatementLineRow {
@@ -109,6 +113,8 @@ function statusBadgeClass(status: StatementStatus): string {
       return "bg-amber-100 text-amber-800";
     case "已收款":
       return "bg-emerald-100 text-emerald-800";
+    case "異常":
+      return "bg-red-500/15 text-red-700 dark:text-red-300";
   }
 }
 
@@ -135,7 +141,7 @@ export default function ChannelStatementsPage() {
         supabase
           .from("channel_statements")
           .select(
-            "id, statement_month, status, total_amount, paid_amount, paid_date, notes, created_at, channel_statement_lines(count)"
+            "id, statement_month, status, total_amount, paid_amount, paid_date, notes, created_at, external_ref, channel_statement_lines(count)"
           )
           .eq("channel_id", channelId)
           .order("statement_month", { ascending: false })
@@ -163,6 +169,7 @@ export default function ChannelStatementsPage() {
           notes: r.notes != null ? String(r.notes) : null,
           created_at: r.created_at ?? null,
           line_count: Number(r.channel_statement_lines?.[0]?.count ?? 0),
+          external_ref: r.external_ref ?? null,
         }))
       );
     } finally {
@@ -223,6 +230,21 @@ export default function ChannelStatementsPage() {
   }
 
   function renderStatementActions(row: StatementRow, className: string) {
+    // 特力的對帳單由自動對帳建立（已經是已收款或異常），在「特力對帳」頁看明細、手動配對，這裡不提供收款／刪除
+    if (isTestriteStatement(row.external_ref)) {
+      return (
+        <div className={cn("flex gap-1", className)}>
+          <Button
+            type="button"
+            variant="outline"
+            className="h-8 px-2.5 text-xs"
+            onClick={() => window.open("/?page=testrite", "_blank", "noopener,noreferrer")}
+          >
+            特力對帳
+          </Button>
+        </div>
+      );
+    }
     return (
       <div className={cn("flex gap-1", className)}>
         <Button
