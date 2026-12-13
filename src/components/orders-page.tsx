@@ -28,7 +28,7 @@ import { ViewCustomerDialog } from "@/components/crm/view-customer-dialog";
 import { CustomerIntakeDialog } from "@/components/crm/customer-intake-dialog";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import type { CustomerRow } from "@/types/crm";
-import { Search, Plus, Printer, Pencil, Trash2, ArrowUp, ArrowDown, ArrowUpDown, ChevronRight, ChevronDown, Receipt, FileText, Hammer, PackageCheck, Archive, Undo2, History, Sparkles } from "lucide-react";
+import { Search, Plus, Printer, Pencil, Trash2, ArrowUp, ArrowDown, ArrowUpDown, ChevronRight, ChevronDown, Receipt, FileText, FileCheck, Hammer, PackageCheck, Archive, Undo2, History, Sparkles } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { OrderFormDialog } from "@/components/orders/order-form-dialog";
@@ -37,6 +37,7 @@ import {
   type SalesInvoiceOrderContext,
 } from "@/components/accounting/sales-invoice-dialog";
 import { fetchOrderInvoiceCounts } from "@/lib/sales-invoice";
+import { fetchDeliveryReceiptCounts } from "@/lib/delivery-receipt-client";
 import { appendArmHeight, armHeightCm } from "@/lib/product-arm-height";
 import { OrderInvoicesDialog } from "@/components/orders/order-invoices-dialog";
 import { OrderReturnDialog } from "@/components/orders/order-return-dialog";
@@ -208,6 +209,8 @@ export function OrdersPage({
   /** 檢視訂單既有發票（已開過票的訂單按發票鈕先看列表） */
   const [invoiceListOrder, setInvoiceListOrder] = useState<SalesInvoiceOrderContext | null>(null);
   const [invoiceCounts, setInvoiceCounts] = useState<Record<string, number>>({});
+  /** 各訂單已上傳的簽收單份數（列表小字顯示；讀取失敗就不顯示） */
+  const [deliveryReceiptCounts, setDeliveryReceiptCounts] = useState<Record<string, number>>({});
   /** 退貨對話框（已完工／已出貨／結案後可操作；已退貨訂單可檢視、刪除紀錄） */
   const [returnOrder, setReturnOrder] = useState<OrderRow | null>(null);
   const [historyOrder, setHistoryOrder] = useState<OrderRow | null>(null);
@@ -222,6 +225,31 @@ export function OrdersPage({
     if (!canIssueInvoice) return;
     void fetchOrderInvoiceCounts().then(setInvoiceCounts);
   }, [canIssueInvoice]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void fetchDeliveryReceiptCounts().then((res) => {
+      if (cancelled) return;
+      if (!res.ok) {
+        console.warn("簽收單份數讀取失敗:", res.message);
+        return;
+      }
+      setDeliveryReceiptCounts(Object.fromEntries(res.counts));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  function handleDeliveryReceiptCountChange(orderId: string, count: number) {
+    setDeliveryReceiptCounts((prev) => {
+      if ((prev[orderId] ?? 0) === count) return prev;
+      const next = { ...prev };
+      if (count > 0) next[orderId] = count;
+      else delete next[orderId];
+      return next;
+    });
+  }
 
   function toggleOrderExpand(orderId: string) {
     const willExpand = !expandedIds.has(orderId);
@@ -1343,6 +1371,7 @@ export function OrdersPage({
   }
 
   function renderCustomerCell(order: OrderRow) {
+    const receiptCount = deliveryReceiptCounts[order.id] ?? 0;
     return (
       <div className="flex min-w-0 flex-wrap items-baseline gap-x-1">
         <button
@@ -1366,12 +1395,19 @@ export function OrdersPage({
             ／{order.shipping_contact_name.trim()}
           </span>
         ) : null}
-        {order.external_po_number?.trim() ? (
-          <span
-            className="basis-full font-mono text-[11px] tabular-nums text-muted-foreground"
-            title="通路訂貨單號"
-          >
-            通路單號 {order.external_po_number.trim()}
+        {order.external_po_number?.trim() || receiptCount > 0 ? (
+          <span className="flex basis-full flex-wrap gap-x-2 text-[11px] text-muted-foreground">
+            {order.external_po_number?.trim() ? (
+              <span className="font-mono tabular-nums" title="通路訂貨單號">
+                通路單號 {order.external_po_number.trim()}
+              </span>
+            ) : null}
+            {receiptCount > 0 ? (
+              <span className="inline-flex items-center gap-0.5" title="已上傳的簽收單">
+                <FileCheck className="h-3 w-3" aria-hidden />
+                簽收單 {receiptCount}
+              </span>
+            ) : null}
           </span>
         ) : null}
       </div>
@@ -1931,6 +1967,7 @@ export function OrdersPage({
         initialDraft={orderDraft}
         onSaved={reloadOrders}
         onRefreshCustomers={fetchCustomers}
+        onDeliveryReceiptCountChange={handleDeliveryReceiptCountChange}
       />
 
       <CustomerIntakeDialog

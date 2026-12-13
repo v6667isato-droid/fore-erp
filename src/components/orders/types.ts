@@ -177,4 +177,6 @@ export interface OrderFormProps {
   readOnly?: boolean;
   onSaved: () => void;
   onRefreshCustomers: () => Promise<void>;
+  /** 簽收單份數變動（載入、上傳、刪除）時通知列表 */
+  onDeliveryReceiptCountChange?: (orderId: string, count: number) => void;
 }

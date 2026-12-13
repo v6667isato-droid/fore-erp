@@ -1860,6 +1860,65 @@ export type Database = {
           },
         ]
       }
+      order_delivery_receipts: {
+        Row: {
+          created_at: string
+          deleted_at: string | null
+          deleted_by: string | null
+          file_name: string
+          file_size: number
+          id: string
+          mime_type: string
+          order_id: string
+          storage_path: string
+          testrite_attempts: number
+          testrite_last_error: string | null
+          testrite_upload_status: string | null
+          testrite_uploaded_at: string | null
+          uploaded_by: string | null
+        }
+        Insert: {
+          created_at?: string
+          deleted_at?: string | null
+          deleted_by?: string | null
+          file_name: string
+          file_size: number
+          id?: string
+          mime_type: string
+          order_id: string
+          storage_path: string
+          testrite_attempts?: number
+          testrite_last_error?: string | null
+          testrite_upload_status?: string | null
+          testrite_uploaded_at?: string | null
+          uploaded_by?: string | null
+        }
+        Update: {
+          created_at?: string
+          deleted_at?: string | null
+          deleted_by?: string | null
+          file_name?: string
+          file_size?: number
+          id?: string
+          mime_type?: string
+          order_id?: string
+          storage_path?: string
+          testrite_attempts?: number
+          testrite_last_error?: string | null
+          testrite_upload_status?: string | null
+          testrite_uploaded_at?: string | null
+          uploaded_by?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "order_delivery_receipts_order_id_fkey"
+            columns: ["order_id"]
+            isOneToOne: false
+            referencedRelation: "orders"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       order_items: {
         Row: {
           channel_unit_price: number | null

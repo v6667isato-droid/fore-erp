@@ -18,6 +18,7 @@ import { Button } from "@/components/ui/button";
 import { NumericInput } from "@/components/ui/numeric-input";
 import { ImageLightbox, type LightboxImage } from "@/components/ui/image-lightbox";
 import { ExplanationImagesEditor } from "@/components/orders/explanation-images-editor";
+import { DeliveryReceiptsSection } from "@/components/orders/delivery-receipts-section";
 import { serializeExplanationImages } from "@/lib/explanation-images";
 import { CUSTOM_ITEM_CATEGORIES } from "@/lib/portal-order-rules";
 import { toNumericText } from "@/lib/numeric-input";
@@ -358,6 +359,7 @@ function OrderFormDialog({
   readOnly = false,
   onSaved,
   onRefreshCustomers,
+  onDeliveryReceiptCountChange,
 }: OrderFormProps) {
   const woodTypeOptions = useWoodTypeOptions(open);
   const isEdit = Boolean(initialOrder);
@@ -2115,6 +2117,10 @@ function OrderFormDialog({
                   readOnly={readOnly}
                   label="訂單說明圖（用於列印，建議放訂製品尺寸／圖樣示意，可多張；通路下單上傳的製作圖也在這裡）"
                   labelClassName={ledgerLabelZh}
+                />
+                <DeliveryReceiptsSection
+                  orderId={initialOrder?.id ?? null}
+                  onCountChange={onDeliveryReceiptCountChange}
                 />
 
               <section className="space-y-3">
