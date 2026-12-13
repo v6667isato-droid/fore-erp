@@ -90,6 +90,7 @@ const FIELD_LABELS: Record<string, string> = {
   tax_extra_amount: "稅額",
   quote_includes_tax: "報價含稅",
   explanation_image_url: "說明圖",
+  external_po_number: "通路訂貨單號",
   source: "來源",
   address_label_printed_at: "地址條列印",
   deleted_at: "刪除時間",

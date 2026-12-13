@@ -166,6 +166,8 @@ export type OverviewOrder = {
   shipping_address: string | null;
   shipping_has_elevator: boolean | null;
   internal_notes: string | null;
+  /** 通路訂貨單號（orders.external_po_number）；沒有為 null */
+  external_po_number: string | null;
   total_amount: number;
   deposit_amount: number;
   shipping_fee: number;
@@ -446,6 +448,10 @@ export function parseOrdersPayload(data: unknown[]): OverviewOrder[] {
       internal_notes:
         row.internal_notes != null && String(row.internal_notes).trim()
           ? String(row.internal_notes)
+          : null,
+      external_po_number:
+        row.external_po_number != null && String(row.external_po_number).trim()
+          ? String(row.external_po_number).trim()
           : null,
       total_amount: Number(row.total_amount ?? 0),
       deposit_amount: Number(row.deposit_amount ?? 0),
@@ -909,6 +915,11 @@ export function OrderOverviewCard({
             <span className="font-mono text-base font-semibold tabular-nums text-foreground">
               {order.order_number || "—"}
             </span>
+            {order.external_po_number ? (
+              <span className="font-mono text-xs tabular-nums text-muted-foreground" title="通路訂貨單號">
+                通路單號 {order.external_po_number}
+              </span>
+            ) : null}
             <span className="text-sm font-medium text-foreground min-w-0">
               <span className="inline-flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
                 <span className="truncate">
@@ -1289,6 +1300,7 @@ export function OrdersOverviewPage() {
       if (!q) return true;
       return (
         o.order_number.toLowerCase().includes(q) ||
+        (o.external_po_number && o.external_po_number.toLowerCase().includes(q)) ||
         o.customer_name.toLowerCase().includes(q) ||
         (o.customer_alias && o.customer_alias.toLowerCase().includes(q)) ||
         o.lines.some((l) => l.item_label.toLowerCase().includes(q)) ||

@@ -4,7 +4,7 @@
 --   multiple_po  備註裡有多個不同的 PO 號，回填時略過
 --   duplicate_po 同一個 PO 號出現在不只一張訂單上（含已刪除的訂單）
 --   mismatch     欄位已有值，但和備註裡唯一的 PO 號不同（多半是人工改過，確認一下）
--- 處理方式：在 ERP 訂單的備註補上「訂單編號：XXXXXXXXXX」後重跑回填，或直接更新 external_po_number。
+-- 處理方式：到 ERP 訂單直接填「通路訂貨單號」（＝external_po_number）；或在備註補上「訂單編號：XXXXXXXXXX」，每日檢查會自動搬進欄位。
 
 WITH hola_orders AS (
   SELECT o.id, o.order_number, o.status, o.deleted_at, o.internal_notes, o.external_po_number

@@ -33,6 +33,9 @@ export async function POST(request: Request) {
   if (!fields.expected_delivery_date) {
     return NextResponse.json({ error: "missing_delivery_date" }, { status: 400 });
   }
+  if (fields.external_po_number_error) {
+    return NextResponse.json({ error: "bad_channel_order_number" }, { status: 400 });
+  }
 
   try {
     const { data: existing, error: statusErr } = await client
@@ -98,6 +101,8 @@ export async function POST(request: Request) {
         expected_delivery_date: fields.expected_delivery_date,
         shipping_address: fields.shipping_address,
         internal_notes: fields.internal_notes,
+        // 通路訂貨單號：有送才更新（沒送＝舊版頁面，不清掉原本的值）
+        ...(fields.external_po_number !== undefined ? { external_po_number: fields.external_po_number } : {}),
         total_amount: priced.totalAmount,
         ...(nextStatus !== currentStatus ? { status: nextStatus } : {}),
         ...(images.value !== undefined ? { explanation_image_url: images.value } : {}),

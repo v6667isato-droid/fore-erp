@@ -11,7 +11,7 @@ export async function POST(request: Request) {
     const { data: orderRows, error: orderErr } = await client
       .from("orders")
       .select(
-        "id, order_number, order_date, shipping_contact_name, expected_delivery_date, status, payment_status, total_amount, shipping_fee",
+        "id, order_number, external_po_number, order_date, shipping_contact_name, expected_delivery_date, status, payment_status, total_amount, shipping_fee",
       )
       .eq("customer_id", identity.customer_id)
       .is("deleted_at", null)

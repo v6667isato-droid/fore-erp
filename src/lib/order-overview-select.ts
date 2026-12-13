@@ -19,6 +19,7 @@ export const ORDER_OVERVIEW_SELECT = `
         shipping_has_elevator,
         internal_notes,
         explanation_image_url,
+        external_po_number,
         customers(name, alias),
         order_items(
           id,

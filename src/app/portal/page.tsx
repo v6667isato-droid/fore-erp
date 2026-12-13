@@ -41,6 +41,7 @@ import { LeadTimeWaterLevelRow } from "@/components/lead-time-water-level-row";
 import { ExplanationImagesEditor } from "@/components/orders/explanation-images-editor";
 import { parseExplanationImages, type ExplanationImage } from "@/lib/explanation-images";
 import { PORTAL_QUOTE_STATUS } from "@/lib/portal-order-rules";
+import { CHANNEL_ORDER_NUMBER_MAX_LENGTH } from "@/lib/channel-order-number";
 import {
   PortalItemCard,
   buildPortalItemsPayload,
@@ -101,6 +102,8 @@ interface PortalSession {
 interface MyOrderRow {
   id: string;
   order_number: string;
+  /** 通路自己的訂單編號（orders.external_po_number）；沒有為 null */
+  external_po_number: string | null;
   order_date: string | null;
   shipping_contact_name: string | null;
   expected_delivery_date: string | null;
@@ -228,6 +231,8 @@ function portalApiErrorMessage(
   if (r.error === "deleted_variant") return "部分品項已下架，請重新整理頁面後重新選擇";
   if (r.error === "bad_item") return "品項資料不完整，請確認訂製品的客製類型與品名";
   if (r.error === "bad_image") return "製作圖有誤，請移除後重新上傳";
+  if (r.error === "bad_channel_order_number")
+    return `貴司訂單編號太長，最多 ${CHANNEL_ORDER_NUMBER_MAX_LENGTH} 個字`;
   if (r.error === "network") return "網路連線異常，請稍後再試";
   return fallback;
 }
@@ -264,6 +269,8 @@ export default function PortalPage() {
   const [expectedDate, setExpectedDate] = useState("");
   const [shippingAddress, setShippingAddress] = useState("");
   const [orderNotes, setOrderNotes] = useState("");
+  /** 貴司訂單編號（通路自己的訂單編號，選填；寫入 orders.external_po_number） */
+  const [channelOrderNumber, setChannelOrderNumber] = useState("");
   const [contactName, setContactName] = useState("");
   const [contactPhone, setContactPhone] = useState("");
   const [contactAddress, setContactAddress] = useState("");
@@ -293,6 +300,8 @@ export default function PortalPage() {
     expected_delivery_date: string;
     shipping_address: string;
     order_notes: string;
+    /** 貴司訂單編號（選填） */
+    channel_order_number: string;
     /** 載入時的訂單狀態（儲存後判斷是否退回報價中） */
     status: string;
     items: PortalItem[];
@@ -540,6 +549,10 @@ export default function PortalPage() {
           return {
             id: oid,
             order_number: String(r.order_number ?? ""),
+            external_po_number:
+              r.external_po_number != null && String(r.external_po_number).trim()
+                ? String(r.external_po_number).trim()
+                : null,
             order_date: r.order_date ?? null,
             shipping_contact_name:
               r.shipping_contact_name != null ? String(r.shipping_contact_name) : null,
@@ -621,6 +634,7 @@ export default function PortalPage() {
       if (!q) return true;
       const hay = [
         o.order_number,
+        o.external_po_number ?? "",
         o.shipping_contact_name ?? "",
         o.payment_status ?? "",
       ]
@@ -1046,6 +1060,7 @@ export default function PortalPage() {
         expected_delivery_date: o.expected_delivery_date ? String(o.expected_delivery_date).slice(0, 10) : "",
         shipping_address: o.shipping_address ?? "",
         order_notes: o.internal_notes ?? "",
+        channel_order_number: o.external_po_number ?? "",
         status: String(o.status ?? ""),
         items: itemRows.length ? itemRows : [newPortalVariantItem("edit-item")],
         explanation_images: parseExplanationImages(o.explanation_image_url),
@@ -1099,6 +1114,7 @@ export default function PortalPage() {
             expected_delivery_date: editForm.expected_delivery_date || "",
             shipping_address: editForm.shipping_address || "",
             internal_notes: editForm.order_notes || "",
+            external_po_number: editForm.channel_order_number || "",
           },
           items: built.payload,
           explanation_images: editForm.explanation_images,
@@ -1189,6 +1205,7 @@ export default function PortalPage() {
           shipping_contact_phone: contactPhone.trim(),
           shipping_address: contactAddress.trim() || shippingAddress.trim() || "",
           internal_notes: orderNotes || "",
+          external_po_number: channelOrderNumber,
         },
         items: built.payload,
         explanation_images: drawingImages,
@@ -1211,6 +1228,7 @@ export default function PortalPage() {
       setExpectedDate("");
       setShippingAddress(session.delivery_address ?? "");
       setOrderNotes("");
+      setChannelOrderNumber("");
       setItems([newPortalVariantItem()]);
       setDrawingImages([]);
     } finally {
@@ -1424,6 +1442,21 @@ export default function PortalPage() {
                     onChange={(e) => setExpectedDate(e.target.value)}
                     className="h-10 rounded-lg border border-input bg-background px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
                     required
+                  />
+                </div>
+                <div className="flex flex-col gap-1.5">
+                  <label htmlFor="portal-channel-order-number" className="text-sm font-medium text-foreground">
+                    貴司訂單編號（選填）
+                  </label>
+                  <input
+                    id="portal-channel-order-number"
+                    type="text"
+                    autoComplete="off"
+                    value={channelOrderNumber}
+                    onChange={(e) => setChannelOrderNumber(e.target.value)}
+                    maxLength={CHANNEL_ORDER_NUMBER_MAX_LENGTH + 10}
+                    placeholder="你們系統裡的訂單編號，方便對帳"
+                    className="h-10 rounded-lg border border-input bg-background px-3 font-mono text-sm text-foreground placeholder:font-sans placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring"
                   />
                 </div>
                 <div className="flex flex-col gap-1.5 sm:col-span-2">
@@ -1751,6 +1784,11 @@ export default function PortalPage() {
                             <p className="break-all font-mono text-sm font-medium text-foreground">
                               {o.order_number}
                             </p>
+                            {o.external_po_number ? (
+                              <p className="break-all font-mono text-[12px] text-muted-foreground">
+                                貴司單號 {o.external_po_number}
+                              </p>
+                            ) : null}
                             <p className="mt-0.5 truncate text-[13px] text-muted-foreground">
                               聯絡人：
                               <span className="text-foreground">
@@ -1911,6 +1949,11 @@ export default function PortalPage() {
                       <tr className="border-b border-border/60">
                         <td className="px-2 py-2 align-middle font-mono text-sm text-foreground whitespace-nowrap">
                           {o.order_number}
+                          {o.external_po_number ? (
+                            <span className="block text-[11px] text-muted-foreground" title="貴司訂單編號">
+                              {o.external_po_number}
+                            </span>
+                          ) : null}
                         </td>
                         <td className="px-2 py-2 align-middle tabular-nums text-muted-foreground whitespace-nowrap">
                           {o.order_date ? formatDateYyMmDd(o.order_date) : "—"}
@@ -2072,6 +2115,24 @@ export default function PortalPage() {
                       value={editForm.shipping_address}
                       onChange={(e) => setEditForm({ ...editForm, shipping_address: e.target.value })}
                       className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="portal-edit-channel-order-number"
+                      className="block text-xs font-medium text-muted-foreground mb-1.5"
+                    >
+                      貴司訂單編號（選填）
+                    </label>
+                    <input
+                      id="portal-edit-channel-order-number"
+                      type="text"
+                      autoComplete="off"
+                      value={editForm.channel_order_number}
+                      onChange={(e) => setEditForm({ ...editForm, channel_order_number: e.target.value })}
+                      maxLength={CHANNEL_ORDER_NUMBER_MAX_LENGTH + 10}
+                      className="h-10 w-full rounded-md border border-input bg-background px-3 font-mono text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+                      placeholder="你們系統裡的訂單編號，方便對帳"
                     />
                   </div>
                   <div>

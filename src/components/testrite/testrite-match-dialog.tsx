@@ -57,12 +57,12 @@ export function TestriteMatchDialog({
     [orders, target, search]
   );
   const selected = orders.find((o) => o.id === selectedId) ?? null;
-  const noteText = target ? `訂單編號：${target.po}` : "";
+  const poText = target?.po ?? "";
 
-  async function copyNote() {
+  async function copyPo() {
     try {
-      await navigator.clipboard.writeText(noteText);
-      toast.success("已複製備註文字");
+      await navigator.clipboard.writeText(poText);
+      toast.success("已複製 PO 號");
     } catch {
       toast.error("複製失敗，請手動輸入");
     }
@@ -218,7 +218,8 @@ export function TestriteMatchDialog({
           <section className="flex flex-col gap-2 rounded-lg border border-dashed border-border p-3">
             <h3 className="text-sm font-medium text-foreground">ERP 沒有這張訂單？</h3>
             <p className="text-xs text-muted-foreground">
-              到「訂單管理」新增 Hola 訂單，內部備註寫「{noteText}」。存好後回來按「重新載入訂單」，再從上面選這張訂單。
+              到「訂單管理」新增 Hola 訂單，「通路訂貨單號」填 <span className="font-mono">{poText}</span>
+              。存好後回來按「重新載入訂單」，再從上面選這張訂單。
             </p>
             <div className="flex flex-wrap gap-2">
               <Button
@@ -230,9 +231,9 @@ export function TestriteMatchDialog({
                 <ExternalLink className="h-3.5 w-3.5" />
                 開啟訂單管理
               </Button>
-              <Button type="button" variant="outline" className="h-8 px-2.5 text-xs" onClick={copyNote}>
+              <Button type="button" variant="outline" className="h-8 px-2.5 text-xs" onClick={copyPo}>
                 <Copy className="h-3.5 w-3.5" />
-                複製備註文字
+                複製 PO 號
               </Button>
               <Button type="button" variant="outline" className="h-8 px-2.5 text-xs" onClick={reloadOrders} disabled={reloading}>
                 <RefreshCw className={cn("h-3.5 w-3.5", reloading && "animate-spin")} />
