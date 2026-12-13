@@ -11,6 +11,7 @@
  * - 主題只覆寫色相 token：背景、側欄、強調色、bar、active 淡底
  * - 深夜工坊（dark）是唯一可覆寫中性 token 的主題
  * - --accent-warn 為語意警示色（已到期／未建），六主題一律橘色系
+ * - --destructive 為語意錯誤色（錯誤、刪除、對不上），六主題一律紅色系
  * ============================================================
  */
 
@@ -26,6 +27,8 @@
   --placeholder: #f0f0ee;       /* 表格縮圖底色 */
   --accent-warn: #e8940a;       /* 交期警示／缺漏。語意色，全主題不變 */
   --accent-warn-bg: #fdf3e1;    /* 警示 badge 淡底 */
+  --destructive: #dc2626;       /* 錯誤／刪除／對不上。語意色，淺色主題共用 */
+  --destructive-foreground: #ffffff;
 
   /* ---- 狀態色（語意，淺色主題共用） ---- */
   --kanban-todo: #f0efec;
@@ -70,6 +73,8 @@ html[data-theme="dark"] {
   --placeholder: #322b23;
   --accent-warn: #f0a030;       /* 深底微調提高可讀性，仍為橘色系 */
   --accent-warn-bg: #3a2e1a;
+  --destructive: #f87171;       /* 深底提高可讀性，仍為紅色系 */
+  --destructive-foreground: #2a0d0d;
 
   --primary: #f0a030;
   --primary-foreground: #241603;
@@ -227,6 +232,8 @@ html[data-theme="mauve"] {
   --color-placeholder: var(--placeholder);
   --color-accent-warn: var(--accent-warn);
   --color-accent-warn-bg: var(--accent-warn-bg);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
   --color-bar-track: var(--bar-track);
   --color-bar-fill: var(--bar-fill);
   --color-kanban-todo: var(--kanban-todo);

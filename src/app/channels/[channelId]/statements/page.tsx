@@ -114,7 +114,7 @@ function statusBadgeClass(status: StatementStatus): string {
     case "已收款":
       return "bg-emerald-100 text-emerald-800";
     case "異常":
-      return "bg-red-500/15 text-red-700 dark:text-red-300";
+      return "bg-destructive/10 text-destructive";
   }
 }
 

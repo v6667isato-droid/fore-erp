@@ -32,8 +32,6 @@ import {
 } from "./testrite-data";
 import { TestriteMatchDialog, type MatchTarget } from "./testrite-match-dialog";
 
-// 主題沒有定義 destructive 色，紅字沿用其他頁的 red-600／深色主題 red-400
-const DANGER_TEXT = "text-red-600 dark:text-red-400";
 
 function StatusBadge({ status }: { status: string }) {
   return (
@@ -43,7 +41,7 @@ function StatusBadge({ status }: { status: string }) {
         status === "已收款"
           ? "bg-[var(--badge-done)] text-[var(--badge-done-fg)]"
           : status === "異常"
-            ? "bg-red-500/15 text-red-700 dark:text-red-300"
+            ? "bg-destructive/10 text-destructive"
             : "bg-muted text-muted-foreground"
       )}
     >
@@ -54,7 +52,7 @@ function StatusBadge({ status }: { status: string }) {
 
 function DiffText({ diff }: { diff: number | null }) {
   if (diff === null) return <span className="text-muted-foreground">—</span>;
-  return <span className={cn("tabular-nums", diff !== 0 && cn("font-medium", DANGER_TEXT))}>{formatAmount(diff)}</span>;
+  return <span className={cn("tabular-nums", diff !== 0 && "font-medium text-destructive")}>{formatAmount(diff)}</span>;
 }
 
 function OrderLink({ order, label }: { order: HolaOrder; label?: string }) {
@@ -139,7 +137,7 @@ export function TestriteStatementsTab({ canEdit }: { canEdit: boolean }) {
   if (error) {
     return (
       <div className="flex flex-col items-center gap-3 py-10 text-center">
-        <p className={cn("text-sm", DANGER_TEXT)}>{error}</p>
+        <p className="text-sm text-destructive">{error}</p>
         <Button variant="outline" onClick={() => void fetchAll()}>
           重新載入
         </Button>
@@ -189,7 +187,7 @@ export function TestriteStatementsTab({ canEdit }: { canEdit: boolean }) {
                 <DiffText diff={summary.diff} />
               </span>
             </div>
-            {unmatched > 0 && <span className={cn("text-xs", DANGER_TEXT)}>{unmatched} 張 PO 對不到 ERP 訂單</span>}
+            {unmatched > 0 && <span className="text-xs text-destructive">{unmatched} 張 PO 對不到 ERP 訂單</span>}
           </button>
         ))}
       </div>
@@ -223,7 +221,7 @@ export function TestriteStatementsTab({ canEdit }: { canEdit: boolean }) {
                 <TableCell>
                   <div className="flex flex-wrap items-center gap-2">
                     <StatusBadge status={s.status} />
-                    {unmatched > 0 && <span className={cn("text-xs", DANGER_TEXT)}>{unmatched} 張 PO 未配對</span>}
+                    {unmatched > 0 && <span className="text-xs text-destructive">{unmatched} 張 PO 未配對</span>}
                   </div>
                 </TableCell>
                 <TableCell className="text-right">
@@ -387,10 +385,10 @@ function StatementDetailDialog({
                     return (
                       <li
                         key={l.id}
-                        className={cn("flex flex-col gap-1 px-3 py-2.5", unmatched && "bg-red-50 dark:bg-red-950/30")}
+                        className={cn("flex flex-col gap-1 px-3 py-2.5", unmatched && "bg-destructive/5")}
                       >
                         <div className="flex items-baseline justify-between gap-3">
-                          <span className={cn("text-sm font-medium tabular-nums", unmatched ? DANGER_TEXT : "text-foreground")}>
+                          <span className={cn("text-sm font-medium tabular-nums", unmatched ? "text-destructive" : "text-foreground")}>
                             PO {l.external_ref ?? "—"}
                           </span>
                           <span className="text-sm font-semibold tabular-nums text-foreground">{formatAmount(l.amount)}</span>
@@ -410,7 +408,7 @@ function StatementDetailDialog({
                           {state.kind === "po_found" && (
                             <>
                               <OrderLink order={state.order} />
-                              <span className={DANGER_TEXT}>ERP 有這個 PO，但這行還沒配對</span>
+                              <span className="text-destructive">ERP 有這個 PO，但這行還沒配對</span>
                               {matchButton(l, "配對", state.order.id)}
                             </>
                           )}
@@ -422,7 +420,7 @@ function StatementDetailDialog({
                           )}
                           {unmatched && (
                             <>
-                              <span className={cn("font-medium", DANGER_TEXT)}>ERP 找不到這張訂單</span>
+                              <span className={"font-medium text-destructive"}>ERP 找不到這張訂單</span>
                               {matchButton(l, "手動配對")}
                             </>
                           )}

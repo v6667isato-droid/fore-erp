@@ -98,7 +98,7 @@ export function TestriteAlertsTab({ canEdit, onCountChange }: { canEdit: boolean
   if (error) {
     return (
       <div className="flex flex-col items-center gap-3 py-10 text-center">
-        <p className="text-sm text-red-600 dark:text-red-400">{error}</p>
+        <p className="text-sm text-destructive">{error}</p>
         <Button variant="outline" onClick={() => void fetchAlerts()}>
           重新載入
         </Button>
