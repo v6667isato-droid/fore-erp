@@ -19,7 +19,79 @@ const LEGACY_PAGES = {
   "WeeklyRateReport.action": { title: "每週到貨率暨延誤交貨扣款明細表", dynamic: true },
   "ReportQueue.action": { title: "我的報表", dynamic: true },
   "PoEdi.action": { title: "訂貨單資料下載", form: `<button>下載</button>` },
+  // 簽收單附件頁面（attachImportPage／attachQueryPage 產生）
+  "DeliveryPoReportAttachImport.action": { title: "廠送PO單送貨(簽收)附件匯入", dynamic: true },
+  "PoAttachmentQuery.action": { title: "訂單附件查詢", dynamic: true },
 };
+
+/**
+ * 「廠送PO單送貨(簽收)附件匯入」：multipart 表單＋選檔案＋「上傳」，下面列出已上傳的附件（含資料列裡的刪除連結）。
+ * 實際長相未知，這裡只是讓測試確認偵察能列出送出網址、按鈕背後的程式，而且不按任何按鈕、不洩漏資料列。
+ */
+function attachImportPage() {
+  return `<!doctype html><html><head><title>特力集團零售整合供應鏈平台</title>
+<script src="/TLW/js/attachUpload.js"></script></head><body>
+<h3>廠送PO單送貨(簽收)附件匯入</h3>
+<form id="importForm" name="importForm" method="post" action="DeliveryPoReportAttachImport!upload.action?menuId=9" enctype="multipart/form-data" onsubmit="return checkForm()">
+<input type="hidden" name="struts.token" value="SECRETTOKENVALUE1234567890ABCDEFGHIJ">
+<table class="query">
+<tr><th>訂單編號：</th><td><input type="text" id="poNo" name="poNo"></td></tr>
+<tr><th>簽收單檔案：</th><td><input type="file" id="upload" name="upload" accept=".pdf,.jpg,.jpeg" onchange="checkFile(this)"></td></tr>
+</table>
+<p class="note">※ 檔案格式限 PDF、JPG，單檔大小上限 5MB</p>
+<input type="button" value="上傳" onclick="doUpload()">
+<input type="button" value="清除" onclick="document.getElementById('importForm').reset()">
+</form>
+<table class="grid" border="1"><tr><th>訂單編號</th><th>附件檔名</th><th>上傳日期</th><th>功能</th></tr>
+<tr><td>1105712675</td><td>1105712675_嘉義店.pdf</td><td>2026/12/10</td><td><a href="javascript:delAttach('1105712675','88001')">刪除</a> <input type="file" name="reUpload_0"></td></tr>
+<tr><td>1053334924</td><td>1053334924_台中大墩店.jpg</td><td>2026/12/11</td><td><a href="javascript:delAttach('1053334924','88002')">刪除</a> <input type="file" name="reUpload_1"></td></tr>
+</table>
+<script>
+function doUpload() {
+  if (!checkForm()) return;
+  if (!confirm('確定上傳？')) return;
+  document.getElementById('importForm').submit();
+}
+function delAttach(poNo, id) {
+  if (confirm('確定刪除？')) { location.href = 'DeliveryPoReportAttachImport!delete.action?poNo=' + poNo + '&attachId=' + id; }
+}
+</script></body></html>`;
+}
+
+const ATTACH_UPLOAD_JS = `// 簽收單上傳的檢查
+function checkForm() {
+  var po = document.getElementById('poNo').value;
+  if (!/^\\d{10}$/.test(po)) { alert('請輸入 10 碼訂單編號'); return false; }
+  return checkFile(document.getElementById('upload'));
+}
+function checkFile(el) {
+  if (el.files && el.files[0] && el.files[0].size > 5 * 1024 * 1024) { alert('檔案超過 5MB'); return false; }
+  return true;
+}
+var AttachApi = {
+  preview: function (poNo) {
+    return fetch('PoAttachmentQuery!preview.action?poNo=' + poNo);
+  }
+};
+`;
+
+/** 「訂單附件查詢」：查詢表單（POST），按「查詢」才送出 */
+function attachQueryPage() {
+  return `<!doctype html><html><head><title>特力集團零售整合供應鏈平台</title></head><body>
+<h3>訂單附件查詢</h3>
+<form id="queryForm" method="post" action="PoAttachmentQuery.action">
+<input type="hidden" name="actionType" id="actionType">
+<table class="query">
+<tr><td>訂單編號：</td><td><input type="text" id="startPoNo" name="startPoNo"> ~ <input type="text" id="endPoNo" name="endPoNo"></td></tr>
+<tr><td>上傳日期：</td><td><input type="text" id="startDate" name="startDate" readonly onclick="WdatePicker({dateFmt:'yyyy/MM/dd'})"> ~
+  <input type="text" id="endDate" name="endDate" readonly onclick="WdatePicker({dateFmt:'yyyy/MM/dd'})"></td></tr>
+</table>
+<input type="button" value="查詢" onclick="doQuery()">
+<input type="button" value="清除">
+</form>
+<script>function doQuery(){ document.getElementById('actionType').value='query'; document.getElementById('queryForm').submit(); }</script>
+</body></html>`;
+}
 
 /** 測試資料：下單日相對今天的天數。金額都不該出現在摘要裡 */
 export function mockOrders(today = taipeiToday()) {
@@ -346,6 +418,12 @@ export async function startMockSite({
         });
         return res.end(body);
       }
+      if (url.pathname === "/TLW/js/attachUpload.js" && req.method === "GET") {
+        res.writeHead(200, { "Content-Type": "application/javascript; charset=utf-8" });
+        return res.end(ATTACH_UPLOAD_JS);
+      }
+      if (action === "DeliveryPoReportAttachImport.action" && req.method === "GET") return html(200, attachImportPage());
+      if (action === "PoAttachmentQuery.action" && req.method === "GET") return html(200, attachQueryPage());
       if (req.method === "GET") return html(200, legacyPage(action));
       return html(200, "ok"); // 任何其他 POST（例如列印）：記錄下來，測試會檢查不該出現
     }

@@ -6,6 +6,9 @@
 // 可以直接貼給 Claude。結果同時存到 output/recon-*.txt。
 //
 // 用法：npm run recon
+//       npm run recon -- --pages A.action,B.action          只看指定頁面
+//       npm run recon -- --pages A.action --detail           另外列出表單送出網址、檔案欄位、按鈕背後的 JavaScript
+//                                                            （用來找出「哪個按鈕、哪個請求會寫入特力」，一樣不按按鈕）
 import fs from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
@@ -14,6 +17,7 @@ import { BOT_DIR, getTestriteConfig } from "./lib/env.mjs";
 import { PORTAL_READY_TEXT, withTestriteSession } from "./lib/session.mjs";
 import { redactText, stripUrl } from "./lib/redact.mjs";
 import { openLegacyFrame, waitForStable } from "./lib/legacy.mjs";
+import { extractDetail, formatDetail, maskDetail } from "./lib/recon-detail.mjs";
 
 /** 對帳要用到的頁面（路徑在 #/portal/tlwhome/ 底下） */
 export const TARGET_PAGES = [
@@ -31,6 +35,9 @@ export const EXTRA_PAGES = [
   { name: "訂單逾期報表", action: "PoPastReport.action" },
   { name: "訂單報表", action: "PoDetailReport.action" },
   { name: "扣款多退少補明細表", action: "DeductDiffReport.action" },
+  // 簽收單（第 3 步偵察，搭配 --detail）
+  { name: "廠送PO單送貨(簽收)附件匯入", action: "DeliveryPoReportAttachImport.action" },
+  { name: "訂單附件查詢", action: "PoAttachmentQuery.action" },
 ];
 
 const KNOWN_PAGES = [...TARGET_PAGES, ...EXTRA_PAGES];
@@ -74,6 +81,13 @@ function extractStructure() {
     if (prev) return clean(prev.textContent).slice(-40);
     return clean(el.getAttribute("placeholder") || el.getAttribute("title") || el.getAttribute("aria-label") || "");
   };
+  // 資料列：在有表頭（th）的表格裡、自己沒有 th 的列。前一格是資料，不能當標籤
+  const inDataRow = (el) => {
+    const tr = el.closest("tr");
+    if (!tr || tr.querySelector("th")) return false;
+    const table = tr.closest("table");
+    return Boolean(table && table.querySelector("th"));
+  };
   const controls = [...document.querySelectorAll("input, select, textarea")]
     .filter((el) => el.type !== "hidden" && !["button", "submit", "image", "reset"].includes(el.type) && visible(el))
     .map((el) => ({
@@ -88,6 +102,7 @@ function extractStructure() {
       checked: el.type === "checkbox" || el.type === "radio" ? el.checked : undefined,
       options: el.tagName === "SELECT" ? [...el.options].map((o) => clean(o.textContent)) : undefined,
       selected: el.tagName === "SELECT" ? clean(el.options[el.selectedIndex]?.textContent) : undefined,
+      inDataRow: inDataRow(el),
     }));
   const buttons = [
     ...document.querySelectorAll(
@@ -192,7 +207,7 @@ function formatLink(l, user) {
   return `${redactText(l.text, { user })}${target ? `  →  ${target}` : ""}${click}`;
 }
 
-async function describeFrames(page, out, user) {
+async function describeFrames(page, out, user, { detail = false, requests = [] } = {}) {
   for (const frame of page.frames()) {
     const url = frame.url();
     if (!url || url === "about:blank") continue;
@@ -208,13 +223,32 @@ async function describeFrames(page, out, user) {
     if (s.headings.length) out.push(`    小標：${s.headings.map((t) => redactText(t, { user })).join(" / ")}`);
     if (s.controls.length) {
       out.push("    欄位：");
-      for (const c of s.controls) out.push(`      - ${formatControl(c, user)}`);
+      const rowGroups = new Map();
+      for (const c of s.controls) {
+        if (!c.inDataRow) {
+          out.push(`      - ${formatControl(c, user)}`);
+          continue;
+        }
+        // 資料列裡的欄位（例如每列一個選檔案）：合併成一行，不印標籤和選項（那是資料）
+        const kind = c.tag === "input" ? `input[${c.type}]` : c.tag;
+        const key = `${kind} ${c.name.replace(/\d+/g, "N")}`;
+        rowGroups.set(key, (rowGroups.get(key) || 0) + 1);
+      }
+      for (const [key, count] of rowGroups) out.push(`      - ${maskDetail(key, { user })}（資料列裡，共 ${count} 個）`);
     }
     if (s.buttons.length) out.push(`    按鈕：${s.buttons.map((t) => redactText(t, { user })).join(" / ")}`);
     if (s.headers.length) out.push(`    表頭：${s.headers.map((t) => redactText(t, { user })).join(" / ")}`);
     if (s.tables.length) out.push(`    表格：${s.tables.length} 個（列數 ${s.tables.join("、")}，不讀內容）`);
     if (s.hiddenNames.length) out.push(`    隱藏欄位名稱：${s.hiddenNames.join(", ")}`);
     if (s.errorTexts.length) out.push(`    ⚠️ 頁面錯誤文字：${s.errorTexts.map((t) => redactText(t, { user })).join(" / ")}`);
+    // 細節只看舊系統頁面（/TLW/），入口網站本身的 Angular 程式不看
+    if (detail && /\/TLW\//.test(url) && !/KeyClockLogin/.test(url)) {
+      try {
+        out.push(...formatDetail(await frame.evaluate(extractDetail), { user, requests }));
+      } catch (error) {
+        out.push(`    細節讀取失敗（${redactText(error.message.split("\n")[0], { user })}）`);
+      }
+    }
   }
 }
 
@@ -231,18 +265,22 @@ const linkKey = (l) => `${l.text}|${l.href}|${l.click}`;
 
 /**
  * 偵察。pages 有給的話只看那幾頁（跳過選單），否則看選單＋TARGET_PAGES。
- * @param {{ pages?: {name: string, action: string}[] }} options
+ * detail：另外列出表單送出網址、檔案欄位、按鈕背後的 JavaScript（一樣不按按鈕）。
+ * @param {{ pages?: {name: string, action: string}[], detail?: boolean }} options
  */
-export async function runRecon(config, { pages } = {}) {
+export async function runRecon(config, { pages, detail = false } = {}) {
   const { user } = config;
   const targets = pages?.length ? pages : TARGET_PAGES;
   let violations = [];
   const out = [];
   const notes = [];
   const nonGet = new Set();
+  // 每頁載入時的網路請求（--detail 才列）：頁面、AJAX，不含圖片、CSS、script
+  let pageRequests = [];
   const now = new Date().toLocaleString("zh-TW", { timeZone: "Asia/Taipei", hour12: false });
   out.push(`特力後台偵察結果（${now} 台北時間）`);
   out.push("※ 只含選單文字、頁面標題、欄位名稱和表頭；已遮蔽帳號、金額和網址參數，不含任何資料列");
+  if (detail) out.push("※ 細節模式：另外列出表單送出網址、檔案欄位和按鈕背後的程式（只讀原始碼，沒有按任何按鈕；8 位以上的數字已遮蔽）");
   out.push("");
 
   await withTestriteSession(
@@ -271,6 +309,7 @@ export async function runRecon(config, { pages } = {}) {
       // 2. 逐頁偵察
       for (const target of targets) {
         out.push(`== 頁面：${target.name}（${target.action}）==`);
+        pageRequests = [];
         // 和正式爬蟲用同一套開頁面的方式（網址直達，不行再點選單）
         try {
           await openLegacyFrame(page, config, target.action);
@@ -280,7 +319,8 @@ export async function runRecon(config, { pages } = {}) {
         }
         await waitForStable(page);
         out.push(`網址：${stripUrl(page.url())}`);
-        await describeFrames(page, out, user);
+        // 先記下載入時的請求，再讀細節（細節會用 GET 讀 script 檔，那些不算）
+        await describeFrames(page, out, user, { detail, requests: [...pageRequests] });
         out.push("");
       }
     },
@@ -288,6 +328,9 @@ export async function runRecon(config, { pages } = {}) {
       setupContext: async (context) => {
         context.on("request", (request) => {
           if (request.method() !== "GET") nonGet.add(`${request.method()} ${stripUrl(request.url())}`);
+          if (["document", "xhr", "fetch"].includes(request.resourceType())) {
+            pageRequests.push(`${request.method()} ${stripUrl(request.url())}（${request.resourceType()}）`);
+          }
         });
         context.on("download", () => notes.push("觸發了下載（不應該發生）"));
       },
@@ -359,13 +402,15 @@ async function reconMenu(page, out, user) {
 }
 
 async function main() {
-  const { values } = parseArgs({ options: { pages: { type: "string", default: "" } } });
+  const { values } = parseArgs({
+    options: { pages: { type: "string", default: "" }, detail: { type: "boolean", default: false } },
+  });
   const pages = values.pages
     .split(/[,\s]+/)
     .filter(Boolean)
     .map((action) => KNOWN_PAGES.find((p) => p.action === action) || { name: action, action });
   const config = getTestriteConfig();
-  const report = await runRecon(config, { pages });
+  const report = await runRecon(config, { pages, detail: values.detail });
   const dir = process.env.TESTRITE_OUTPUT_DIR || path.join(BOT_DIR, "output");
   fs.mkdirSync(dir, { recursive: true });
   const stamp = new Date().toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15);

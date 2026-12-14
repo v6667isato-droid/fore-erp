@@ -99,6 +99,56 @@ test("偵察 --pages：跳過選單，只看指定的頁面", { skip, timeout: 1
   assert.doesNotMatch(out, /PayBankReport\.action/);
 });
 
+test("偵察 --detail：附件頁面列出送出網址、檔案欄位、按鈕背後的程式，不按按鈕也不洩漏資料列", { skip, timeout: 180_000 }, async () => {
+  const postsBefore = site.posts.length; // 同一個模擬站，前面的測試也登入過
+  const result = await runCli(["recon.mjs", "--pages", "DeliveryPoReportAttachImport.action,PoAttachmentQuery.action", "--detail"], {
+    TESTRITE_ENV_FILE: path.join(tmp, ".env"),
+    TESTRITE_BASE_URL: site.url,
+    TESTRITE_OUTPUT_DIR: path.join(tmp, "output-detail"),
+  });
+  const out = result.stdout;
+  assert.equal(result.status, 0, `偵察失敗：\n${result.stderr}\n${out}`);
+  assert.match(out, /== 頁面：廠送PO單送貨\(簽收\)附件匯入（DeliveryPoReportAttachImport\.action）==/);
+  assert.match(out, /== 頁面：訂單附件查詢（PoAttachmentQuery\.action）==/);
+
+  // 匯入頁：表單怎麼送、送去哪裡
+  assert.match(out, /- #importForm：POST（multipart\/form-data） → DeliveryPoReportAttachImport!upload\.action；含 1 個檔案欄位；共 5 個欄位；onsubmit：return checkForm\(\)/);
+  assert.match(out, /- name=upload；id=upload；accept=\.pdf,\.jpg,\.jpeg；一次一個檔；在表單 #importForm；onchange：checkFile\(this\)/);
+  assert.match(out, /- 按鈕「上傳」：點擊：doUpload\(\)/);
+  // 資料列裡的刪除連結和選檔案：合併成一行，PO 號遮掉
+  assert.match(out, /- 連結「刪除」（資料列裡，共 2 個）：點擊：delAttach\('<編號>','88001'\)/);
+  assert.match(out, /- input\[file\] reUpload_N（資料列裡，共 2 個）/);
+  assert.match(out, /- name=reUpload_N；accept=（不限）；一次一個檔；資料列裡，共 2 個/);
+  // 按鈕背後的函式：頁面內的和外部 script 檔裡的都要找到，連呼叫的下一層
+  assert.match(out, /▸ doUpload\(\)（在 頁面內第 1 段）\n(?:.*\n)*?.*\| +document\.getElementById\('importForm'\)\.submit\(\);/);
+  assert.match(out, /▸ checkForm\(\)（在 \/TLW\/js\/attachUpload\.js）/);
+  assert.match(out, /▸ checkFile\(\)（在 \/TLW\/js\/attachUpload\.js）/);
+  assert.match(out, /▸ delAttach\(\)/);
+  for (const url of ["DeliveryPoReportAttachImport!upload.action", "DeliveryPoReportAttachImport!delete.action", "PoAttachmentQuery!preview.action"]) {
+    assert.ok(out.includes(`  - ${url}\n`), `.action 網址缺 ${url}`);
+  }
+  assert.match(out, /說明文字：\n +- ※ 檔案格式限 PDF、JPG，單檔大小上限 5MB\n +載入這頁時/);
+  assert.match(out, /載入這頁時的網路請求.*\n +- GET http:\/\/127\.0\.0\.1:\d+\/TLW\/DeliveryPoReportAttachImport\.action（document）/);
+
+  // 查詢頁
+  assert.match(out, /- #queryForm：POST → PoAttachmentQuery\.action；共 7 個欄位/);
+  assert.match(out, /- input\[text\]「text欄位 startDate」：點擊：WdatePicker/);
+  assert.match(out, /- 按鈕「查詢」：點擊：doQuery\(\)/);
+  assert.match(out, /▸ doQuery\(\)/);
+
+  // 不能出現：帳號、資料列（PO 號、店名、檔名）、token 值、網址參數
+  assert.doesNotMatch(out, new RegExp(USER));
+  assert.doesNotMatch(out, /1105712675|1053334924|嘉義店|台中大墩店/);
+  assert.doesNotMatch(out, /SECRETTOKENVALUE/);
+  // 網址參數的值要去掉；函式原始碼裡的參數名稱（例如刪除帶 attachId）留著，第 4 步要知道請求長怎樣
+  assert.doesNotMatch(out, /menuId=/);
+  assert.match(out, /\| +if \(confirm\('確定刪除？'\)\) \{ location\.href = 'DeliveryPoReportAttachImport!delete\.action\?poNo=' \+ poNo \+ '&attachId=' \+ id; \}/);
+
+  // 一個按鈕都沒按：非 GET 請求只有登入
+  assert.deepEqual(site.posts.slice(postsBefore), ["POST /auth/realms/partner/login-actions/authenticate", "POST /TLW/KeyClockLogin.action"]);
+  assert.match(out, /== 唯讀保護 ==\n沒有擋下任何請求 ✅/);
+});
+
 test("登入：金鑰錯誤時丟 LoginError，訊息不含 OTP", { skip, timeout: 60_000 }, async () => {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_EXECUTABLE || undefined });
   try {

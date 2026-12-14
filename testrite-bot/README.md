@@ -43,6 +43,7 @@
 | `lib/weekly-rate.mjs` | 每週到貨率暨延誤交貨扣款明細表解析、扣款對 PO、特力週別換算 |
 | `lib/monthly.mjs` | 每月對帳的判斷邏輯：一筆匯款 → 對帳單＋明細、驗算、要標記收款的訂單、月結摘要 |
 | `recon.mjs` | 第 1 步：選單偵察（`npm run recon`） |
+| `lib/recon-detail.mjs` | 偵察細節（`--detail`）：表單送出網址、檔案欄位、按鈕背後的 JavaScript，用來找出哪個請求會寫入特力 |
 | `po-status.mjs` | 第 2 步：訂單狀態查詢爬蟲（`npm run po-status`） |
 | `daily-check.mjs` | 第 4 步：每日異常檢查（`npm run daily-check`） |
 | `reports.mjs` | 第 5 步：下載並解析電匯對帳單、應付帳款對帳單、到貨率明細表（`npm run reports`） |
@@ -96,6 +97,7 @@ cd ~/fore-erp && git pull && cd testrite-bot && npm ci
 |---|---|
 | `npm run recon` | 登入後列出「財務管理」選單和對帳相關頁面的欄位，只有文字，結果也存到 `output/` |
 | `npm run recon -- --pages A.action,B.action` | 跳過選單，只看指定頁面的欄位 |
+| `npm run recon -- --pages DeliveryPoReportAttachImport.action,PoAttachmentQuery.action --detail` | 簽收單附件頁面的細節：表單送去哪裡、檔案欄位限制、按鈕背後的程式、載入時的請求。只讀原始碼，**不按任何按鈕** |
 | `npm run po-status` | 查下單日期 12 個月內、所有狀態的訂單（未取消＋已取消）。畫面只印筆數、各狀態筆數、欄位對應；含金額的完整資料存成 `output/po-status-*.json`（權限 600） |
 | `npm run po-status -- --po 1105712675,1053334924` | 另外列出這幾張 PO 的狀態和發票號（不含金額） |
 | `npm run po-status -- --months 6` | 改查 6 個月（1～24） |
