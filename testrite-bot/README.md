@@ -98,6 +98,7 @@ cd ~/fore-erp && git pull && cd testrite-bot && npm ci
 | `npm run recon` | 登入後列出「財務管理」選單和對帳相關頁面的欄位，只有文字，結果也存到 `output/` |
 | `npm run recon -- --pages A.action,B.action` | 跳過選單，只看指定頁面的欄位 |
 | `npm run recon -- --pages DeliveryPoReportAttachImport.action,PoAttachmentQuery.action --detail` | 簽收單附件頁面的細節：表單送去哪裡、檔案欄位限制、按鈕背後的程式、載入時的請求。只讀原始碼，**不按任何按鈕** |
+| `npm run recon -- --pages 廠送PO單查詢 --detail` | 不知道網址時寫選單上的名稱，登入後從選單找出對應的頁面 |
 | `npm run po-status` | 查下單日期 12 個月內、所有狀態的訂單（未取消＋已取消）。畫面只印筆數、各狀態筆數、欄位對應；含金額的完整資料存成 `output/po-status-*.json`（權限 600） |
 | `npm run po-status -- --po 1105712675,1053334924` | 另外列出這幾張 PO 的狀態和發票號（不含金額） |
 | `npm run po-status -- --months 6` | 改查 6 個月（1～24） |

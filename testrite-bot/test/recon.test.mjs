@@ -101,7 +101,7 @@ test("偵察 --pages：跳過選單，只看指定的頁面", { skip, timeout: 1
 
 test("偵察 --detail：附件頁面列出送出網址、檔案欄位、按鈕背後的程式，不按按鈕也不洩漏資料列", { skip, timeout: 180_000 }, async () => {
   const postsBefore = site.posts.length; // 同一個模擬站，前面的測試也登入過
-  const result = await runCli(["recon.mjs", "--pages", "DeliveryPoReportAttachImport.action,PoAttachmentQuery.action", "--detail"], {
+  const result = await runCli(["recon.mjs", "--pages", "DeliveryPoReportAttachImport.action,PoAttachmentQuery.action,廠送PO單查詢,不存在的頁面", "--detail"], {
     TESTRITE_ENV_FILE: path.join(tmp, ".env"),
     TESTRITE_BASE_URL: site.url,
     TESTRITE_OUTPUT_DIR: path.join(tmp, "output-detail"),
@@ -114,21 +114,30 @@ test("偵察 --detail：附件頁面列出送出網址、檔案欄位、按鈕�
   // 匯入頁：表單怎麼送、送去哪裡
   assert.match(out, /- #importForm：POST（multipart\/form-data） → DeliveryPoReportAttachImport!upload\.action；含 1 個檔案欄位；共 5 個欄位；onsubmit：return checkForm\(\)/);
   assert.match(out, /- name=upload；id=upload；accept=\.pdf,\.jpg,\.jpeg；一次一個檔；在表單 #importForm；onchange：checkFile\(this\)/);
-  assert.match(out, /- 按鈕「上傳」：點擊：doUpload\(\)/);
+  // 頁面自己寫的 go()：直接呼叫的要追（真實網站的「確 定」就是 go()），history.go() 那種方法呼叫才略過
+  assert.match(out, /- 按鈕「上傳」：點擊：go\(\)/);
+  // 一般連結（格式下載）也要列
+  assert.match(out, /- 連結「格式下載」：→ \/TLW\/download\/attachTemplate\.xls/);
   // 資料列裡的刪除連結和選檔案：合併成一行，PO 號遮掉
   assert.match(out, /- 連結「刪除」（資料列裡，共 2 個）：點擊：delAttach\('<編號>','88001'\)/);
   assert.match(out, /- input\[file\] reUpload_N（資料列裡，共 2 個）/);
   assert.match(out, /- name=reUpload_N；accept=（不限）；一次一個檔；資料列裡，共 2 個/);
   // 按鈕背後的函式：頁面內的和外部 script 檔裡的都要找到，連呼叫的下一層
-  assert.match(out, /▸ doUpload\(\)（在 頁面內第 1 段）\n(?:.*\n)*?.*\| +document\.getElementById\('importForm'\)\.submit\(\);/);
+  assert.match(out, /▸ go\(\)（在 頁面內第 1 段）\n(?:.*\n)*?.*\| +document\.getElementById\('importForm'\)\.submit\(\);/);
   assert.match(out, /▸ checkForm\(\)（在 \/TLW\/js\/attachUpload\.js）/);
   assert.match(out, /▸ checkFile\(\)（在 \/TLW\/js\/attachUpload\.js）/);
   assert.match(out, /▸ delAttach\(\)/);
   for (const url of ["DeliveryPoReportAttachImport!upload.action", "DeliveryPoReportAttachImport!delete.action", "PoAttachmentQuery!preview.action"]) {
     assert.ok(out.includes(`  - ${url}\n`), `.action 網址缺 ${url}`);
   }
-  assert.match(out, /說明文字：\n +- ※ 檔案格式限 PDF、JPG，單檔大小上限 5MB\n +載入這頁時/);
+  assert.match(out, /說明文字：\n +- ※ 檔案格式限 PDF、JPG，單檔大小上限 5MB\n +- 格式下載\n +載入這頁時/);
   assert.match(out, /載入這頁時的網路請求.*\n +- GET http:\/\/127\.0\.0\.1:\d+\/TLW\/DeliveryPoReportAttachImport\.action（document）/);
+
+  // 用選單名稱指定的頁面：從選單找出網址；找不到的照實說
+  assert.match(out, /== 選單裡和附件、簽收、廠送有關的連結（只列出來，沒有點）==\n(?:- .*\n)*- 廠送PO單查詢  →  #\/portal\/tlwhome\/DeliveryPoQuery\.action\n/);
+  assert.match(out, /== 頁面：廠送PO單查詢（DeliveryPoQuery\.action）==/);
+  assert.match(out, /- #qf：POST → DeliveryPoQuery\.action/);
+  assert.match(out, /== 頁面：不存在的頁面 ==\n⚠️ 選單裡找不到「不存在的頁面」/);
 
   // 查詢頁
   assert.match(out, /- #queryForm：POST → PoAttachmentQuery\.action；共 7 個欄位/);

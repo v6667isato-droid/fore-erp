@@ -9,6 +9,7 @@
 //       npm run recon -- --pages A.action,B.action          只看指定頁面
 //       npm run recon -- --pages A.action --detail           另外列出表單送出網址、檔案欄位、按鈕背後的 JavaScript
 //                                                            （用來找出「哪個按鈕、哪個請求會寫入特力」，一樣不按按鈕）
+//       npm run recon -- --pages 廠送PO單查詢 --detail       不知道網址時寫選單上的名稱，登入後從選單找出對應的頁面
 import fs from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
@@ -263,6 +264,18 @@ async function collectLinks(page) {
 
 const linkKey = (l) => `${l.text}|${l.href}|${l.click}`;
 
+const actionOfHref = (href) => (String(href).match(/tlwhome\/([^?#/]+\.action)/) || [])[1] || "";
+
+/** 用選單上的名稱找頁面（先找完全相同的，再找包含的），回傳 action 或 null */
+async function resolveMenuAction(page, text) {
+  const links = (await collectLinks(page)).filter((l) => actionOfHref(l.href));
+  const hit = links.find((l) => l.text === text) || links.find((l) => l.text.includes(text));
+  return hit ? actionOfHref(hit.href) : null;
+}
+
+/** 細節模式：選單裡和簽收單有關的連結（只列文字和路徑，不點） */
+const DETAIL_MENU_PATTERN = /附件|簽收|廠送|安運|圖片|照片/;
+
 /**
  * 偵察。pages 有給的話只看那幾頁（跳過選單），否則看選單＋TARGET_PAGES。
  * detail：另外列出表單送出網址、檔案欄位、按鈕背後的 JavaScript（一樣不按按鈕）。
@@ -305,9 +318,28 @@ export async function runRecon(config, { pages, detail = false } = {}) {
 
       // 1. 「財務管理」選單：展開前後各抓一次（只看指定頁面時跳過）
       if (!pages?.length) await reconMenu(page, out, user);
+      if (detail) {
+        await waitForStable(page);
+        const related = (await collectLinks(page)).filter((l) => l.href.includes("#/portal/") && DETAIL_MENU_PATTERN.test(l.text));
+        out.push("== 選單裡和附件、簽收、廠送有關的連結（只列出來，沒有點）==");
+        for (const line of new Set(related.map((l) => formatLink(l, user)))) out.push(`- ${line}`);
+        if (!related.length) out.push("（沒有）");
+        out.push("");
+      }
 
       // 2. 逐頁偵察
       for (const target of targets) {
+        if (!target.action) {
+          // 用選單名稱指定的頁面：從選單找出網址
+          const action = await resolveMenuAction(page, target.name);
+          if (!action) {
+            out.push(`== 頁面：${target.name} ==`);
+            out.push(`⚠️ 選單裡找不到「${target.name}」，請改用網址（XXX.action）指定`);
+            out.push("");
+            continue;
+          }
+          target.action = action;
+        }
         out.push(`== 頁面：${target.name}（${target.action}）==`);
         pageRequests = [];
         // 和正式爬蟲用同一套開頁面的方式（網址直達，不行再點選單）
@@ -408,7 +440,12 @@ async function main() {
   const pages = values.pages
     .split(/[,\s]+/)
     .filter(Boolean)
-    .map((action) => KNOWN_PAGES.find((p) => p.action === action) || { name: action, action });
+    // XXX.action 是網址；其他的當成選單上的名稱，登入後再找網址
+    .map((entry) =>
+      /\.action$/.test(entry)
+        ? KNOWN_PAGES.find((p) => p.action === entry) || { name: entry, action: entry }
+        : KNOWN_PAGES.find((p) => p.name === entry) || { name: entry, action: "" },
+    );
   const config = getTestriteConfig();
   const report = await runRecon(config, { pages, detail: values.detail });
   const dir = process.env.TESTRITE_OUTPUT_DIR || path.join(BOT_DIR, "output");

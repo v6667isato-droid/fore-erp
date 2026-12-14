@@ -59,8 +59,9 @@ export async function extractDetail() {
   ]
     .filter((el) => {
       if (el.tagName !== "A") return true;
-      const href = el.getAttribute("href") || "";
-      return el.getAttribute("onclick") || el.getAttribute("ng-click") || /^javascript:/i.test(href) || /\.action/i.test(href);
+      const href = (el.getAttribute("href") || "").trim();
+      // 有點擊事件或實際網址的連結都列（例如「格式下載」），只有 # 或空白的不列
+      return el.getAttribute("onclick") || el.getAttribute("ng-click") || (href && href !== "#" && !/^javascript:\s*(void\(0\);?)?$/i.test(href));
     })
     .map((el) => {
       const href = el.getAttribute("href") || "";
@@ -157,32 +158,45 @@ export function maskDetail(raw, { user } = {}) {
   return redactText(raw, { user }).replace(/\d{8,}/g, "<編號>");
 }
 
-/** 不用追的函式名稱（瀏覽器內建、jQuery 常用方法、流程控制） */
-const IGNORED_CALLS = new Set(
+/** 直接呼叫（前面沒有「.」）時不用追的：關鍵字、瀏覽器內建的全域函式、jQuery 本身 */
+const IGNORED_BARE_CALLS = new Set(
   (
     "if for while switch catch return function typeof new void alert confirm prompt eval " +
+    "setTimeout setInterval clearTimeout clearInterval parseInt parseFloat isNaN isFinite " +
+    "Number String Boolean Date Array Object RegExp Error encodeURIComponent decodeURIComponent encodeURI decodeURI " +
+    "escape unescape $ jQuery WdatePicker"
+  ).split(/\s+/),
+);
+
+/**
+ * 當成方法呼叫（x.name(…)）時不用追的：DOM、字串、陣列、jQuery 的方法。
+ * 只看前面有「.」的呼叫；頁面自己寫的 go()、submit() 之類直接呼叫照樣會追。
+ */
+const IGNORED_METHOD_CALLS = new Set(
+  (
     "submit click focus blur reset select getElementById getElementsByName getElementsByTagName getElementsByClassName " +
     "querySelector querySelectorAll setAttribute getAttribute removeAttribute appendChild removeChild createElement " +
-    "addEventListener preventDefault stopPropagation setTimeout setInterval clearTimeout clearInterval " +
-    "parseInt parseFloat isNaN Number String Boolean Date Array Object RegExp encodeURIComponent decodeURIComponent " +
-    "encodeURI decodeURI escape unescape open close print reload replace assign back go " +
-    "trim split join push pop shift slice splice indexOf lastIndexOf substring substr toUpperCase toLowerCase test match " +
-    "toString valueOf charAt charCodeAt concat forEach map filter some every find includes keys values " +
-    "$ jQuery val attr prop css html text show hide toggle each addClass removeClass hasClass is on off bind trigger " +
-    "serialize serializeArray closest parent parents children siblings next prev eq first last ready append prepend " +
-    "WdatePicker log"
+    "addEventListener removeEventListener preventDefault stopPropagation open close print reload replace assign back go " +
+    "trim split join push pop shift unshift slice splice indexOf lastIndexOf substring substr toUpperCase toLowerCase " +
+    "test match exec toString valueOf charAt charCodeAt concat forEach map filter some every find includes keys values " +
+    "ajax post get getJSON load val attr prop css html text show hide toggle each addClass removeClass hasClass is on " +
+    "off bind unbind trigger serialize serializeArray closest parent parents children siblings next prev eq first last " +
+    "ready append prepend remove empty data width height log write writeln"
   ).split(/\s+/),
 );
 
 /** 一段 JavaScript 裡呼叫的函式名稱（只取最後一段，例如 obj.doUpload( → doUpload） */
 export function calledNames(code) {
+  const text = String(code || "");
   const names = [];
-  for (const m of String(code || "").matchAll(/([A-Za-z_$][\w$]*)\s*\(/g)) {
+  for (const m of text.matchAll(/([A-Za-z_$][\w$]*)\s*\(/g)) {
     const name = m[1];
-    if (IGNORED_CALLS.has(name) || names.includes(name)) continue;
+    if (names.includes(name)) continue;
+    const before = text.slice(Math.max(0, m.index - 9), m.index);
     // 前面是 "function " 的是宣告，不是呼叫
-    const before = code.slice(Math.max(0, m.index - 9), m.index);
     if (/function\s+$/.test(before)) continue;
+    const isMethod = /\.\s*$/.test(before);
+    if (isMethod ? IGNORED_METHOD_CALLS.has(name) : IGNORED_BARE_CALLS.has(name)) continue;
     names.push(name);
   }
   return names;

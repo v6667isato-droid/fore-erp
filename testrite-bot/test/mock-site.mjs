@@ -22,6 +22,10 @@ const LEGACY_PAGES = {
   // 簽收單附件頁面（attachImportPage／attachQueryPage 產生）
   "DeliveryPoReportAttachImport.action": { title: "廠送PO單送貨(簽收)附件匯入", dynamic: true },
   "PoAttachmentQuery.action": { title: "訂單附件查詢", dynamic: true },
+  "DeliveryPoQuery.action": {
+    title: "廠送PO單查詢",
+    form: `<form id="qf" method="post" action="DeliveryPoQuery.action"><input type="text" name="poNo"><input type="button" value="查詢" onclick="document.getElementById('qf').submit()"></form>`,
+  },
 };
 
 /**
@@ -39,7 +43,8 @@ function attachImportPage() {
 <tr><th>簽收單檔案：</th><td><input type="file" id="upload" name="upload" accept=".pdf,.jpg,.jpeg" onchange="checkFile(this)"></td></tr>
 </table>
 <p class="note">※ 檔案格式限 PDF、JPG，單檔大小上限 5MB</p>
-<input type="button" value="上傳" onclick="doUpload()">
+<a href="/TLW/download/attachTemplate.xls">格式下載</a>
+<input type="button" value="上傳" onclick="go()">
 <input type="button" value="清除" onclick="document.getElementById('importForm').reset()">
 </form>
 <table class="grid" border="1"><tr><th>訂單編號</th><th>附件檔名</th><th>上傳日期</th><th>功能</th></tr>
@@ -47,7 +52,7 @@ function attachImportPage() {
 <tr><td>1053334924</td><td>1053334924_台中大墩店.jpg</td><td>2026/12/11</td><td><a href="javascript:delAttach('1053334924','88002')">刪除</a> <input type="file" name="reUpload_1"></td></tr>
 </table>
 <script>
-function doUpload() {
+function go() {
   if (!checkForm()) return;
   if (!confirm('確定上傳？')) return;
   document.getElementById('importForm').submit();

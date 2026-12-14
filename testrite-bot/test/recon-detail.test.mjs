@@ -37,6 +37,9 @@ test("calledNames：只留自訂函式，不含內建、jQuery 方法和函式�
   assert.deepEqual(calledNames("Uploader.send('123'); $('#f').submit(); WdatePicker({})"), ["send"]);
   assert.deepEqual(calledNames("function a() { b(); }"), ["b"]);
   assert.deepEqual(calledNames(""), []);
+  // 直接呼叫的 go()、submit() 是頁面自己寫的函式（真實網站「確 定」= go()）；當成方法呼叫才是內建的
+  assert.deepEqual(calledNames("go()"), ["go"]);
+  assert.deepEqual(calledNames("history.go(-1); form.submit(); submit()"), ["submit"]);
 });
 
 test("actionUrls：只留路徑，去掉參數", () => {
