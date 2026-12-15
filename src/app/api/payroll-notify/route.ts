@@ -39,21 +39,13 @@ export async function POST(request: NextRequest) {
   }
 
   const admin = createClient(url, serviceKey ?? anonKey);
-  let roleRow: { role?: string } | null = null;
+  // user_profiles 以 user_id 對應 auth.users（沒有 id 欄位）
   const byUid = await admin
     .from("user_profiles")
     .select("role")
     .eq("user_id", user.id)
     .maybeSingle();
-  if (!byUid.error && byUid.data) roleRow = byUid.data as { role?: string };
-  if (!roleRow) {
-    const byId = await admin
-      .from("user_profiles")
-      .select("role")
-      .eq("id", user.id)
-      .maybeSingle();
-    if (!byId.error && byId.data) roleRow = byId.data as { role?: string };
-  }
+  const roleRow = !byUid.error && byUid.data ? (byUid.data as { role?: string }) : null;
   const raw = String(roleRow?.role ?? "")
     .trim()
     .toLowerCase();

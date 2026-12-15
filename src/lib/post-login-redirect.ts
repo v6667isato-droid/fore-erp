@@ -2,23 +2,14 @@ import { supabase } from "@/lib/supabase";
 
 /**
  * 讀取 user_profiles.role，小寫去空白；無資料時為空字串。
- * 先 user_id，再嘗試 id（與 dashboard-shell 一致）。
+ * user_profiles 以 user_id 對應 auth.users，沒有 id 欄位，不要再用 id 重查。
  */
 export async function fetchNormalizedUserProfileRole(userId: string): Promise<string> {
-  let { data: profile } = await supabase
+  const { data: profile } = await supabase
     .from("user_profiles")
     .select("role")
     .eq("user_id", userId)
-    .single();
-
-  if (!profile) {
-    const second = await supabase
-      .from("user_profiles")
-      .select("role")
-      .eq("id", userId)
-      .single();
-    profile = second.data;
-  }
+    .maybeSingle();
 
   return ((profile?.role as string) ?? "").trim().toLowerCase();
 }
@@ -29,20 +20,11 @@ export async function fetchNormalizedUserProfileRole(userId: string): Promise<st
 export async function fetchUserProfileAccess(
   userId: string
 ): Promise<{ role: string; extraPages: string[] }> {
-  let { data: profile } = await supabase
+  const { data: profile } = await supabase
     .from("user_profiles")
     .select("role, extra_pages")
     .eq("user_id", userId)
-    .single();
-
-  if (!profile) {
-    const second = await supabase
-      .from("user_profiles")
-      .select("role, extra_pages")
-      .eq("id", userId)
-      .single();
-    profile = second.data;
-  }
+    .maybeSingle();
 
   return {
     role: ((profile?.role as string) ?? "").trim().toLowerCase(),

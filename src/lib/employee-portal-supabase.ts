@@ -457,15 +457,13 @@ function mergeProductionTaskRowsById<T extends { id: string }>(a: T[], b: T[]): 
   return [...map.values()].sort((x, y) => String(y.id).localeCompare(String(x.id), undefined, { numeric: true }));
 }
 
-/** 您為負責人之工單（work_orders.assignee_id）；需能 SELECT work_orders */
-async function getWorkOrdersForAssignee(employeeId: string): Promise<
-  { id: string; order_item_id: string | null }[]
-> {
+/** 您為負責人之工單 id（work_orders.assignee_id）；需能 SELECT work_orders */
+async function getWorkOrderIdsForAssignee(employeeId: string): Promise<string[]> {
   const eid = employeeId.trim();
   if (!eid) return [];
   const { data, error } = await supabase
     .from("work_orders")
-    .select("id, order_item_id")
+    .select("id")
     .eq("assignee_id", eid)
     .order("id", { ascending: false })
     .limit(300);
@@ -477,17 +475,11 @@ async function getWorkOrdersForAssignee(employeeId: string): Promise<
     console.warn("[employee-portal] work_orders.assignee_id:", error.message);
     return [];
   }
-  return (data ?? []).map((r: Record<string, unknown>) => ({
-    id: String(r.id ?? ""),
-    order_item_id: r.order_item_id != null && String(r.order_item_id).trim() ? String(r.order_item_id) : null,
-  }));
+  return (data ?? []).map((r: Record<string, unknown>) => String(r.id ?? "")).filter(Boolean);
 }
 
-async function fetchProductionTasksInColumn(
-  column: "work_order_id" | "order_item_id",
-  ids: string[],
-  select: string,
-): Promise<any[]> {
+/** production_tasks 只以 work_order_id 連到工單（沒有 order_item_id 欄位） */
+async function fetchProductionTasksByWorkOrderIds(ids: string[], select: string): Promise<any[]> {
   const uniq = [...new Set(ids.filter(Boolean))];
   if (uniq.length === 0) return [];
 
@@ -498,7 +490,7 @@ async function fetchProductionTasksInColumn(
     const { data, error } = await supabase
       .from("production_tasks")
       .select(select)
-      .in(column, chunk)
+      .in("work_order_id", chunk)
       .order("id", { ascending: false })
       .limit(120);
 
@@ -506,7 +498,7 @@ async function fetchProductionTasksInColumn(
       if (/column .*does not exist|Could not find|schema cache/i.test(error.message)) {
         return [];
       }
-      console.warn(`[employee-portal] production_tasks.${column}:`, error.message);
+      console.warn("[employee-portal] production_tasks.work_order_id:", error.message);
       return [];
     }
     if (data?.length) out.push(...data);
@@ -516,8 +508,9 @@ async function fetchProductionTasksInColumn(
 
 /**
  * 依工單負責人找 production_tasks：
- * 1) 巢狀篩選 work_orders.assignee_id（略過須先讀 work_orders 的 RLS）
- * 2) work_order_id / order_item_id 批次查詢（兩種 FK 並存時合併）
+ * 1) 巢狀篩選 work_orders.assignee_id，一次查完。
+ * 2) 只有 1) 查詢本身失敗時，才退回「先查自己的工單 id，再用 work_order_id 查任務」。
+ *    1) 成功但沒有資料就是真的沒有任務，不再多打兩次查詢（員工頁每次載入都會跑兩遍）。
  */
 async function fetchProductionTasksByWorkOrderAssigneeId(employeeId: string, select: string): Promise<any[]> {
   const eid = employeeId.trim();
@@ -534,34 +527,18 @@ async function fetchProductionTasksByWorkOrderAssigneeId(employeeId: string, sel
     .order("id", { ascending: false })
     .limit(80);
 
-  if (!nestedErr && nested?.length) {
-    return nested as any[];
+  if (!nestedErr) {
+    return (nested ?? []) as any[];
   }
-  if (nestedErr && !/column|could not find|schema cache|assignee_id|work_orders|PGRST/i.test(nestedErr.message)) {
+  if (!/column|could not find|schema cache|assignee_id|work_orders|PGRST/i.test(nestedErr.message)) {
     console.warn("[employee-portal] production_tasks work_orders.assignee_id filter:", nestedErr.message);
   }
 
-  const woRows = await getWorkOrdersForAssignee(employeeId);
-  if (woRows.length === 0) return [];
+  const woIds = await getWorkOrderIdsForAssignee(employeeId);
+  if (woIds.length === 0) return [];
 
-  const woIds = woRows.map((r) => r.id).filter(Boolean);
-  const oiIds = woRows.map((r) => r.order_item_id).filter((x): x is string => Boolean(x));
-
-  const byId = new Map<string, any>();
-
-  const add = (rows: any[]) => {
-    for (const r of rows) {
-      const id = String(r?.id ?? "");
-      if (id) byId.set(id, r);
-    }
-  };
-
-  add(await fetchProductionTasksInColumn("work_order_id", woIds, select));
-  add(await fetchProductionTasksInColumn("order_item_id", oiIds, select));
-
-  return [...byId.values()].sort((a, b) =>
-    String(b.id).localeCompare(String(a.id), undefined, { numeric: true }),
-  );
+  const rows = await fetchProductionTasksByWorkOrderIds(woIds, select);
+  return rows.sort((a, b) => String(b.id).localeCompare(String(a.id), undefined, { numeric: true }));
 }
 
 /** production_tasks 巢狀列 → 所屬訂單物件（用於排除已軟刪除之訂單） */

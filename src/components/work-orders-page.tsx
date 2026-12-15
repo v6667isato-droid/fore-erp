@@ -356,6 +356,9 @@ function matchesStageCategory(w: WorkOrderRow, key: StageCategoryKey): boolean {
 
 const STAGE_OPTIONS = WORK_ORDER_STAGES;
 
+/** 這些訂單狀態的工單不進入生產列表（查詢時在資料庫端排除） */
+const HIDDEN_ORDER_STATUSES: readonly string[] = ["報價中", "結案", "已退貨"];
+
 /** 負責人篩選之「未指派」選項值（避免與 employees.id 衝突） */
 const UNASSIGNED_FILTER = "__unassigned__";
 
@@ -438,6 +441,9 @@ export function WorkOrdersPage() {
   }
 
   async function fetchWorkOrders() {
+    // 結案／報價中／已退貨、已軟刪除訂單的工單不顯示，直接在資料庫端排除（!inner＋巢狀篩選）。
+    // 之前整張 work_orders 全撈（449 筆，約 7 成是結案），每筆還要再查訂單、客戶、規格，
+    // 是 customers／orders／product_variants 被大量掃描的主因；結案單只會越來越多。
     const { data, error } = await supabase
       .from("work_orders")
       .select(
@@ -450,7 +456,7 @@ export function WorkOrdersPage() {
         ),
         planned_start_date,
         planned_end_date,
-        order_items(
+        order_items!inner(
           id,
           custom_name,
           custom_category,
@@ -462,7 +468,7 @@ export function WorkOrdersPage() {
           quantity,
           seat_height_cm,
           wood_type,
-          orders(
+          orders!inner(
             id,
             customer_id,
             order_number,
@@ -487,6 +493,8 @@ export function WorkOrdersPage() {
         )
       `
       )
+      .is("order_items.orders.deleted_at", null)
+      .not("order_items.orders.status", "in", `(${HIDDEN_ORDER_STATUSES.map((s) => `"${s}"`).join(",")})`)
       .order("planned_start_date", { ascending: true });
 
     if (error) {
@@ -595,9 +603,9 @@ export function WorkOrdersPage() {
       };
     });
 
-    // 排除「報價中」「結案」「已退貨」訂單，不進入生產列表
+    // 排除「報價中」「結案」「已退貨」訂單，不進入生產列表（查詢已在資料庫端排除，這裡保留當保險）
     const filtered = mapped.filter(
-      (w) => w.order_status !== "報價中" && w.order_status !== "結案" && w.order_status !== "已退貨"
+      (w) => !w.order_status || !HIDDEN_ORDER_STATUSES.includes(w.order_status)
     );
     setRows(filtered);
   }

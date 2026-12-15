@@ -326,22 +326,12 @@ function useCurrentUserRole() {
           }
           return;
         }
-        // 先假設 user_profiles 以 user_id 連到 auth.users.id，如無此欄位再退回用 id 查
-        let { data: profile, error: pErr } = await supabase
+        // user_profiles 以 user_id 連到 auth.users.id（沒有 id 欄位，不要再用 id 重查）
+        const { data: profile, error: pErr } = await supabase
           .from("user_profiles")
           .select("full_name, role")
           .eq("user_id", user.id)
           .single();
-
-        if (pErr) {
-          const byId = await supabase
-            .from("user_profiles")
-            .select("full_name, role")
-            .eq("id", user.id)
-            .single();
-          profile = byId.data;
-          pErr = byId.error;
-        }
 
         if (!cancelled) {
           if (!pErr && profile) {
