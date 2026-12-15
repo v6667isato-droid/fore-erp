@@ -4729,6 +4729,18 @@ export type Database = {
         }
         Returns: Json
       }
+      calendar_approved_leaves: {
+        Args: { p_end: string; p_start: string }
+        Returns: {
+          employee_id: string
+          employee_name: string | null
+          end_date: string
+          id: string
+          leave_type: string | null
+          start_date: string
+          total_days: number
+        }[]
+      }
       cancel_salary_adjustment: { Args: { p_id: string }; Returns: Json }
       create_holiday_refunds: { Args: { p_items: Json }; Returns: Json }
       create_salary_adjustment: {

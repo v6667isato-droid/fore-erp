@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CalendarDays, ChevronDown, ChevronLeft, ChevronRight, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { epSection } from "@/lib/employee-portal-section-styles";
@@ -28,6 +28,9 @@ import {
 } from "@/lib/attendance-checkin";
 
 const WEEKDAY_LABELS = ["一", "二", "三", "四", "五", "六", "日"];
+
+/** 切回前景時，距離上次載入不到這個時間就不重抓（換日時一律重抓） */
+const VISIBLE_RELOAD_MIN_INTERVAL_MS = 30_000;
 
 type DemoKind = "company" | "production" | "memo";
 type DataKind = "holiday" | "workday" | "leave" | "leave_other" | "assignment" | "calendar_event" | "work_order" | DemoKind;
@@ -411,6 +414,8 @@ export function EmployeePortalMiniCalendar({
 
   /** 切回前景時遞增，觸發重抓（Telegram 打卡、隔天回來等情況） */
   const [visibleTick, setVisibleTick] = useState(0);
+  /** 上次載入時間：切分頁很頻繁時（一次重抓約 12 個查詢），短時間內切回來不重抓 */
+  const lastVisibleReloadAtRef = useRef(0);
   usePageVisible(() => {
     const now = new Date();
     const nowKey = formatDateKey(now.getFullYear(), now.getMonth() + 1, now.getDate());
@@ -420,7 +425,10 @@ export function EmployeePortalMiniCalendar({
       setYear(now.getFullYear());
       setMonth(now.getMonth() + 1);
       setSelectedKey(nowKey);
+    } else if (now.getTime() - lastVisibleReloadAtRef.current < VISIBLE_RELOAD_MIN_INTERVAL_MS) {
+      return;
     }
+    lastVisibleReloadAtRef.current = now.getTime();
     setVisibleTick((t) => t + 1);
   }, useDb);
 
@@ -462,6 +470,7 @@ export function EmployeePortalMiniCalendar({
       return;
     }
     const id = String(employeeId).trim();
+    lastVisibleReloadAtRef.current = Date.now();
     setRemoteLoading(true);
     try {
       const [merged, checkins] = await Promise.all([

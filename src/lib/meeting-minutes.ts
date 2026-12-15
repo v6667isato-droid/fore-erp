@@ -401,11 +401,28 @@ export async function insertMeetingMinute(
   return { ok: true, id: minuteId };
 }
 
-export async function fetchMeetingAssignmentsForEmployee(
+type MeetingAssignmentsForEmployeeResult =
+  | { ok: true; rows: MeetingAssignmentForEmployeeRow[] }
+  | { ok: false; message: string };
+
+/** 同一員工正在查詢中的請求：行事曆的月資料與今日摘要會同時呼叫，共用同一次查詢 */
+const inflightMeetingAssignments = new Map<string, Promise<MeetingAssignmentsForEmployeeResult>>();
+
+export function fetchMeetingAssignmentsForEmployee(
   employeeId: string,
-): Promise<
-  { ok: true; rows: MeetingAssignmentForEmployeeRow[] } | { ok: false; message: string }
-> {
+): Promise<MeetingAssignmentsForEmployeeResult> {
+  const pending = inflightMeetingAssignments.get(employeeId);
+  if (pending) return pending;
+  const request = queryMeetingAssignmentsForEmployee(employeeId).finally(() => {
+    inflightMeetingAssignments.delete(employeeId);
+  });
+  inflightMeetingAssignments.set(employeeId, request);
+  return request;
+}
+
+async function queryMeetingAssignmentsForEmployee(
+  employeeId: string,
+): Promise<MeetingAssignmentsForEmployeeResult> {
   const { data, error } = await supabase
     .schema("employees")
     .from("meeting_minute_assignments")
@@ -420,7 +437,9 @@ export async function fetchMeetingAssignmentsForEmployee(
       meeting_minute_assignee_status(employee_id, completed, updated_at)
     `,
     )
-    .contains("assignee_ids", [employeeId]);
+    .contains("assignee_ids", [employeeId])
+    // 只帶自己的完成狀態（下方本來就只取 mine），不必把每位負責人的狀態列都撈回來
+    .eq("meeting_minute_assignee_status.employee_id", employeeId);
 
   if (error) {
     return { ok: false, message: error.message };

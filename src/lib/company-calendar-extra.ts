@@ -48,11 +48,46 @@ export async function fetchCalendarPublicHolidaysBetween(
   return normalizePublicHolidayRows((data ?? []) as Record<string, unknown>[]);
 }
 
+/** 同仁的假不顯示假別時的標示 */
+const HIDDEN_LEAVE_TYPE_LABEL = "請假";
+
+/**
+ * 行事曆上的已核准假單（所有人）。
+ * 由資料庫函式 calendar_approved_leaves 控管：同仁的假只公開上個月～下個月、而且不含假別與事由；
+ * 本人的假、以及 admin 看到的才有假別、不限月份。
+ */
 export async function fetchCalendarApprovedLeavesOverlapping(
   rangeStart: string,
   rangeEnd: string,
 ): Promise<CalendarApprovedLeaveRow[]> {
   if (!isSupabaseConfigured) return [];
+  const { data, error } = await supabase.rpc("calendar_approved_leaves", {
+    p_start: rangeStart,
+    p_end: rangeEnd,
+  });
+  if (!error) {
+    return (data ?? []).map((r) => {
+      const startDate = String(r.start_date ?? "").slice(0, 10);
+      return {
+        id: String(r.id ?? ""),
+        employee_id: String(r.employee_id ?? "").trim(),
+        employeeName: r.employee_name != null && r.employee_name !== "" ? String(r.employee_name) : "—",
+        leaveType: String(r.leave_type ?? "").trim() || HIDDEN_LEAVE_TYPE_LABEL,
+        totalDays: num(r.total_days, 0),
+        startDate,
+        endDate: String(r.end_date ?? startDate).slice(0, 10),
+      };
+    });
+  }
+  // 過渡：資料庫還沒有這個函式（migration 尚未套用）時沿用舊查詢；migration 套用後可刪掉
+  if (error.code !== "PGRST202") throw error;
+  return fetchApprovedLeavesFromTable(rangeStart, rangeEnd);
+}
+
+async function fetchApprovedLeavesFromTable(
+  rangeStart: string,
+  rangeEnd: string,
+): Promise<CalendarApprovedLeaveRow[]> {
   const withJoin = `
     id,
     employee_id,

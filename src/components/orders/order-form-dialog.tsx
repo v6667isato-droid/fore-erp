@@ -348,6 +348,90 @@ function CustomerSearchSelect({
   );
 }
 
+/** 對話框參考資料快取時間：期間內重新掛載直接沿用，不再查資料庫 */
+const ORDER_FORM_REFERENCE_TTL_MS = 60_000;
+const orderFormReferenceCache = new Map<string, { at: number; promise: Promise<unknown> }>();
+
+/**
+ * 訂單表單的參考資料共用快取。OrderFormDialog 以 key 切換新增／編輯，每次換 key 都會重新掛載，
+ * 原本每次掛載都重查訂製案例、員工、系列折扣、通路四張表（系列折扣是全站呼叫次數最多的查詢）。
+ * 查詢失敗不快取，下次掛載會重查。
+ */
+function loadOrderFormReference<T>(key: string, fetcher: () => Promise<T>): Promise<T> {
+  const hit = orderFormReferenceCache.get(key);
+  if (hit && Date.now() - hit.at < ORDER_FORM_REFERENCE_TTL_MS) return hit.promise as Promise<T>;
+  const promise = fetcher();
+  orderFormReferenceCache.set(key, { at: Date.now(), promise });
+  promise.catch(() => {
+    if (orderFormReferenceCache.get(key)?.promise === promise) orderFormReferenceCache.delete(key);
+  });
+  return promise;
+}
+
+async function fetchCustomCaseOptions(): Promise<OrderCaseOption[]> {
+  const { data, error } = await supabase
+    .from(TABLE_CUSTOM_CASES)
+    .select(
+      "id, kind, case_code, name_zh, category, material, dimension_w, dimension_d, dimension_h, image_url, base_price, sort_order"
+    )
+    .is("deleted_at", null)
+    .order("sort_order", { ascending: true, nullsFirst: false })
+    .order("case_code", { ascending: true });
+  if (error) throw error;
+  return ((data ?? []) as any[]).map((c) => ({
+    id: String(c.id),
+    kind: c.kind === "processing" ? "processing" : "custom",
+    case_code: c.case_code != null ? String(c.case_code) : null,
+    name_zh: String(c.name_zh ?? ""),
+    category: c.category != null ? String(c.category) : null,
+    material: c.material != null ? String(c.material) : null,
+    dimension_w: c.dimension_w != null ? Number(c.dimension_w) : null,
+    dimension_d: c.dimension_d != null ? Number(c.dimension_d) : null,
+    dimension_h: c.dimension_h != null ? Number(c.dimension_h) : null,
+    image_url: c.image_url != null ? String(c.image_url) : null,
+    base_price: c.base_price != null ? Number(c.base_price) : null,
+  }));
+}
+
+async function fetchEmployeeOptions(): Promise<EmployeeOption[]> {
+  const { data, error } = await supabase
+    .from("employees")
+    .select("id, name")
+    .is("deleted_at", null)
+    .order("name", { ascending: true });
+  if (error) throw error;
+  return ((data ?? []) as { id: string; name?: string }[]).map((e) => ({
+    id: String(e.id),
+    name: String(e.name ?? ""),
+  }));
+}
+
+async function fetchSeriesChannelDiscounts(): Promise<
+  Record<string, { channel_id: string; discount_percent: number }[]>
+> {
+  const { data, error } = await supabase
+    .from("product_series_channel_discounts")
+    .select("series_id, channel_id, discount_percent");
+  if (error) throw error;
+  const map: Record<string, { channel_id: string; discount_percent: number }[]> = {};
+  ((data ?? []) as any[]).forEach((row) => {
+    const sid = String(row.series_id);
+    if (!map[sid]) map[sid] = [];
+    map[sid].push({
+      channel_id: String(row.channel_id),
+      discount_percent: Number(row.discount_percent ?? 0),
+    });
+  });
+  return map;
+}
+
+async function fetchChannelNames(): Promise<Map<string, string>> {
+  const { data, error } = await supabase.from("channels").select("id, name");
+  if (error) throw error;
+  const rows = (data ?? []) as { id: string; name: string | null }[];
+  return new Map(rows.map((row) => [String(row.id), String(row.name ?? "")]));
+}
+
 function OrderFormDialog({
   open,
   onOpenChange,
@@ -504,35 +588,15 @@ function OrderFormDialog({
   /** 挑選下拉前的「類別」篩選（key = 品項列 id；僅過濾清單，不影響已帶入欄位） */
   const [casePickerCategory, setCasePickerCategory] = useState<Record<string, string>>({});
 
+  // 參考資料（訂製案例、員工、系列折扣、通路）：對話框每次換 key（開／關編輯）都會重新掛載，
+  // 改由 loadOrderFormReference 共用 60 秒快取，避免每次掛載都重查這四張表。
   useEffect(() => {
     let cancelled = false;
-    async function loadCustomCases() {
-      const { data } = await supabase
-        .from(TABLE_CUSTOM_CASES)
-        .select(
-          "id, kind, case_code, name_zh, category, material, dimension_w, dimension_d, dimension_h, image_url, base_price, sort_order"
-        )
-        .is("deleted_at", null)
-        .order("sort_order", { ascending: true, nullsFirst: false })
-        .order("case_code", { ascending: true });
-      if (cancelled) return;
-      setCustomCases(
-        ((data ?? []) as any[]).map((c) => ({
-          id: String(c.id),
-          kind: c.kind === "processing" ? "processing" : "custom",
-          case_code: c.case_code != null ? String(c.case_code) : null,
-          name_zh: String(c.name_zh ?? ""),
-          category: c.category != null ? String(c.category) : null,
-          material: c.material != null ? String(c.material) : null,
-          dimension_w: c.dimension_w != null ? Number(c.dimension_w) : null,
-          dimension_d: c.dimension_d != null ? Number(c.dimension_d) : null,
-          dimension_h: c.dimension_h != null ? Number(c.dimension_h) : null,
-          image_url: c.image_url != null ? String(c.image_url) : null,
-          base_price: c.base_price != null ? Number(c.base_price) : null,
-        }))
-      );
-    }
-    void loadCustomCases();
+    loadOrderFormReference("custom_cases", fetchCustomCaseOptions)
+      .then((rows) => {
+        if (!cancelled) setCustomCases(rows);
+      })
+      .catch(() => {});
     return () => {
       cancelled = true;
     };
@@ -540,64 +604,37 @@ function OrderFormDialog({
 
   useEffect(() => {
     let cancelled = false;
-    async function loadEmployees() {
-      const { data } = await supabase
-        .from("employees")
-        .select("id, name")
-        .is("deleted_at", null)
-        .order("name", { ascending: true });
-      if (!cancelled) {
-        setEmployees(
-          ((data ?? []) as { id: string; name?: string }[]).map((e) => ({
-            id: String(e.id),
-            name: String(e.name ?? ""),
-          }))
-        );
-      }
-    }
-    void loadEmployees();
+    loadOrderFormReference("employees", fetchEmployeeOptions)
+      .then((rows) => {
+        if (!cancelled) setEmployees(rows);
+      })
+      .catch(() => {});
     return () => {
       cancelled = true;
     };
   }, []);
 
-  // 讀取系列 x 通路折扣（表單掛載時載入一次即可）
+  // 系列 x 通路折扣
   useEffect(() => {
     let cancelled = false;
-    async function loadDiscounts() {
-      const { data, error } = await supabase
-        .from("product_series_channel_discounts")
-        .select("series_id, channel_id, discount_percent");
-      if (error || !data || cancelled) return;
-      const map: Record<string, { channel_id: string; discount_percent: number }[]> = {};
-      (data as any[]).forEach((row) => {
-        const sid = String(row.series_id);
-        if (!map[sid]) map[sid] = [];
-        map[sid].push({
-          channel_id: String(row.channel_id),
-          discount_percent: Number(row.discount_percent ?? 0),
-        });
-      });
-      if (!cancelled) {
-        setSeriesDiscounts(map);
-      }
-    }
-    loadDiscounts();
+    loadOrderFormReference("series_channel_discounts", fetchSeriesChannelDiscounts)
+      .then((map) => {
+        if (!cancelled) setSeriesDiscounts(map);
+      })
+      .catch(() => {});
     return () => {
       cancelled = true;
     };
   }, []);
 
-  // 讀取通路名稱（表單掛載時載入一次）：通路訂貨單號的提示與格式檢查要知道是不是特力
+  // 通路名稱：通路訂貨單號的提示與格式檢查要知道是不是特力
   useEffect(() => {
     let cancelled = false;
-    async function loadChannels() {
-      const { data, error } = await supabase.from("channels").select("id, name");
-      if (error || !data || cancelled) return;
-      const rows = data as { id: string; name: string | null }[];
-      setChannelNames(new Map(rows.map((row) => [String(row.id), String(row.name ?? "")])));
-    }
-    void loadChannels();
+    loadOrderFormReference("channel_names", fetchChannelNames)
+      .then((names) => {
+        if (!cancelled) setChannelNames(names);
+      })
+      .catch(() => {});
     return () => {
       cancelled = true;
     };
