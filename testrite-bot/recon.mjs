@@ -10,6 +10,9 @@
 //       npm run recon -- --pages A.action --detail           另外列出表單送出網址、檔案欄位、按鈕背後的 JavaScript
 //                                                            （用來找出「哪個按鈕、哪個請求會寫入特力」，一樣不按按鈕）
 //       npm run recon -- --pages 廠送PO單查詢 --detail       不知道網址時寫選單上的名稱，登入後從選單找出對應的頁面
+//       npm run recon -- --pages DeliveryPoReport.action --detail --query-po 1053334890
+//           「廠送PO單」用「訂單進階查詢」查這一張 PO，只按一次「查詢」，再讀結果頁（每列的上傳按鈕在結果頁才有）。
+//           Patrick 2026/12/16 同意；唯讀保護只放行這一頁的查詢，送出內容像列印、上傳、刪除、更新的照樣擋下。
 import fs from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
@@ -17,7 +20,7 @@ import { pathToFileURL } from "node:url";
 import { BOT_DIR, getTestriteConfig } from "./lib/env.mjs";
 import { PORTAL_READY_TEXT, withTestriteSession } from "./lib/session.mjs";
 import { redactText, stripUrl } from "./lib/redact.mjs";
-import { openLegacyFrame, waitForStable } from "./lib/legacy.mjs";
+import { clickButton, openLegacyFrame, waitForStable } from "./lib/legacy.mjs";
 import { extractDetail, formatDetail, maskDetail } from "./lib/recon-detail.mjs";
 
 /** 對帳要用到的頁面（路徑在 #/portal/tlwhome/ 底下） */
@@ -274,18 +277,43 @@ async function resolveMenuAction(page, text) {
   return hit ? actionOfHref(hit.href) : null;
 }
 
+/** --query-po：只在「廠送PO單」查一次 */
+export const DELIVERY_PO_ACTION = "DeliveryPoReport.action";
+/** 查詢只放行這個路徑（表單送回同一頁） */
+export const DELIVERY_PO_QUERY_POST = /^\/TLW\/DeliveryPoReport\.action$/;
+/** 放行的查詢裡，送出內容像列印、上傳、刪除、更新、儲存、匯入的照樣擋下 */
+export const DELIVERY_PO_QUERY_DENY = /列印|print|upload|上傳|delete|刪除|remove|update|更新|save|儲存|import|匯入/i;
+
+/** 在「廠送PO單」的查詢表單選「訂單進階查詢」、填 PO 號區間（直接設值，不觸發廠編檢查之類的事件） */
+function fillDeliveryPoQuery(po) {
+  const byId = (id) => {
+    const el = document.getElementById(id);
+    if (!el) throw new Error(`找不到欄位 #${id}`);
+    return el;
+  };
+  byId("isNewFormN").checked = true;
+  byId("startPoNo").value = po;
+  byId("endPoNo").value = po;
+}
+
 /** 細節模式：選單裡和簽收單有關的連結（只列文字和路徑，不點） */
 const DETAIL_MENU_PATTERN = /附件|簽收|廠送|安運|圖片|照片/;
 
 /**
  * 偵察。pages 有給的話只看那幾頁（跳過選單），否則看選單＋TARGET_PAGES。
  * detail：另外列出表單送出網址、檔案欄位、按鈕背後的 JavaScript（一樣不按按鈕）。
- * @param {{ pages?: {name: string, action: string}[], detail?: boolean }} options
+ * queryPo：「廠送PO單」用「訂單進階查詢」查這一張 PO，只按一次「查詢」，再讀結果頁。
+ * @param {{ pages?: {name: string, action: string}[], detail?: boolean, queryPo?: string }} options
  */
-export async function runRecon(config, { pages, detail = false } = {}) {
+export async function runRecon(config, { pages, detail = false, queryPo = "" } = {}) {
+  if (queryPo && !/^\d{10}$/.test(queryPo)) throw new Error("--query-po 要是 10 碼 PO 號");
+  if (queryPo && !pages?.some((p) => p.action === DELIVERY_PO_ACTION)) {
+    throw new Error(`--query-po 只能搭配 --pages ${DELIVERY_PO_ACTION}`);
+  }
   const { user } = config;
   const targets = pages?.length ? pages : TARGET_PAGES;
   let violations = [];
+  let allowed = new Map();
   const out = [];
   const notes = [];
   const nonGet = new Set();
@@ -301,6 +329,7 @@ export async function runRecon(config, { pages, detail = false } = {}) {
     config,
     async ({ context, page, guard }) => {
       violations = guard.violations;
+      allowed = guard.allowed;
       // 報表 PDF 等彈出視窗：記下來就關掉（主頁面本身不算）
       context.on("page", async (popup) => {
         if (popup === page) return;
@@ -355,9 +384,35 @@ export async function runRecon(config, { pages, detail = false } = {}) {
         // 先記下載入時的請求，再讀細節（細節會用 GET 讀 script 檔，那些不算）
         await describeFrames(page, out, user, { detail, requests: [...pageRequests] });
         out.push("");
+
+        if (queryPo && target.action === DELIVERY_PO_ACTION) {
+          out.push("== 「廠送PO單」查一次：訂單進階查詢，指定的 PO（只按「查詢」，結果頁的按鈕都不按）==");
+          const frame = page.frames().find((f) => /\/TLW\/DeliveryPoReport[.!]/.test(f.url()));
+          if (!frame) {
+            out.push("⚠️ 找不到「廠送PO單」的框架，沒有查詢");
+            out.push("");
+            continue;
+          }
+          try {
+            await frame.evaluate(fillDeliveryPoQuery, queryPo);
+            pageRequests = [];
+            await clickButton(frame, "查詢");
+          } catch (error) {
+            out.push(`⚠️ 查詢失敗：${redactText(error.message.split("\n")[0], { user })}`);
+            out.push("");
+            continue;
+          }
+          await waitForStable(page);
+          out.push(`網址：${stripUrl(page.url())}`);
+          await describeFrames(page, out, user, { detail, requests: [...pageRequests] });
+          out.push("");
+        }
       }
     },
     {
+      // --query-po：只放行「廠送PO單」那一次查詢
+      allowPosts: queryPo ? [DELIVERY_PO_QUERY_POST] : [],
+      denyRules: queryPo ? [{ path: DELIVERY_PO_QUERY_POST, body: DELIVERY_PO_QUERY_DENY }] : [],
       setupContext: async (context) => {
         context.on("request", (request) => {
           if (request.method() !== "GET") nonGet.add(`${request.method()} ${stripUrl(request.url())}`);
@@ -376,6 +431,9 @@ export async function runRecon(config, { pages, detail = false } = {}) {
   out.push("");
   out.push("== 唯讀保護 ==");
   out.push(violations.length ? `⚠️ 擋下 ${violations.length} 個請求：${violations.join("、")}` : "沒有擋下任何請求 ✅（追蹤碼不算）");
+  for (const [request, names] of allowed) {
+    out.push(`放行的查詢：${request}（送出的欄位名稱：${names.join(", ") || "—"}）`);
+  }
   out.push("");
   out.push("== 其他狀況 ==");
   if (notes.length) for (const n of notes) out.push(`- ${n}`);
@@ -436,7 +494,11 @@ async function reconMenu(page, out, user) {
 
 async function main() {
   const { values } = parseArgs({
-    options: { pages: { type: "string", default: "" }, detail: { type: "boolean", default: false } },
+    options: {
+      pages: { type: "string", default: "" },
+      detail: { type: "boolean", default: false },
+      "query-po": { type: "string", default: "" },
+    },
   });
   const pages = values.pages
     .split(/[,\s]+/)
@@ -448,7 +510,7 @@ async function main() {
         : KNOWN_PAGES.find((p) => p.name === entry) || { name: entry, action: "" },
     );
   const config = getTestriteConfig();
-  const report = await runRecon(config, { pages, detail: values.detail });
+  const report = await runRecon(config, { pages, detail: values.detail, queryPo: values["query-po"].trim() });
   const dir = process.env.TESTRITE_OUTPUT_DIR || path.join(BOT_DIR, "output");
   fs.mkdirSync(dir, { recursive: true });
   const stamp = new Date().toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15);
@@ -456,6 +518,8 @@ async function main() {
   fs.writeFileSync(file, `${report}\n`);
   console.log(report);
   console.log(`\n（同一份結果已存到 ${path.relative(process.cwd(), file) || file}）`);
+  // 唯讀保護擋下請求時，結束碼 2（和其他指令一樣）
+  if (report.includes("== 唯讀保護 ==\n⚠️")) process.exitCode = 2;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

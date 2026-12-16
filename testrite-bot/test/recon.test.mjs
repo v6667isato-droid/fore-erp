@@ -161,6 +161,61 @@ test("偵察 --detail：附件頁面列出送出網址、檔案欄位、按鈕�
   assert.match(out, /== 唯讀保護 ==\n沒有擋下任何請求 ✅/);
 });
 
+test("偵察 --query-po：廠送PO單只按一次「查詢」，列出結果頁的上傳程式，不按其他按鈕", { skip, timeout: 180_000 }, async () => {
+  const postsBefore = site.posts.length;
+  const queriesBefore = site.deliveryQueries.length;
+  const result = await runCli(["recon.mjs", "--pages", "DeliveryPoReport.action", "--detail", "--query-po", "1053334890"], {
+    TESTRITE_ENV_FILE: path.join(tmp, ".env"),
+    TESTRITE_BASE_URL: site.url,
+    TESTRITE_OUTPUT_DIR: path.join(tmp, "output-query"),
+  });
+  const out = result.stdout;
+  assert.equal(result.status, 0, `偵察失敗：\n${result.stderr}\n${out}`);
+
+  // 只送出一次查詢：按的是「查詢」不是「列印」，用進階查詢、只查那一張 PO
+  assert.deepEqual(site.posts.slice(postsBefore), [
+    "POST /auth/realms/partner/login-actions/authenticate",
+    "POST /TLW/KeyClockLogin.action",
+    "POST /TLW/DeliveryPoReport.action",
+  ]);
+  const queries = site.deliveryQueries.slice(queriesBefore);
+  assert.equal(queries.length, 1);
+  assert.equal(queries[0]["method:query"], "查詢");
+  assert.equal(queries[0]["method:print"], undefined);
+  assert.equal(queries[0].isNewForm, "N");
+  assert.equal(queries[0].startPoNo, "1053334890");
+  assert.equal(queries[0].endPoNo, "1053334890");
+
+  // 結果頁：每列的上傳、更新日期都只列出來；上傳函式的原始碼要看得到送去哪裡
+  assert.match(out, /== 「廠送PO單」查一次：訂單進階查詢，指定的 PO（只按「查詢」，結果頁的按鈕都不按）==/);
+  assert.match(out, /- #resultForm：POST（multipart\/form-data） → DeliveryPoReport\.action/);
+  assert.match(out, /- 按鈕「上傳附件」（資料列裡，共 1 個）：點擊：uploadAttach\(0\)/);
+  assert.match(out, /- 按鈕「更新日期」（資料列裡，共 1 個）：點擊：updateDate\(0\)/);
+  assert.match(out, /- 按鈕「瀏覽\.\.\.」（資料列裡，共 1 個）：點擊：document\.getElementById\('upload_0'\)\.click\(\)/);
+  assert.match(out, /- name=upload_N；accept=（不限）；一次一個檔；在表單 #resultForm；看不到（可能由按鈕觸發）；資料列裡，共 1 個；onchange：showName\(0\)/);
+  assert.match(out, /▸ uploadAttach\(\)（在 頁面內第 1 段）\n(?:.*\n)*?.*\| +f\.action = 'DeliveryPoReport!uploadAttach\.action';/);
+  assert.match(out, /表頭：廠商編號 \/ 訂貨店別 \/ 訂單編號 \/ 驗收狀態 \/ 上傳送貨\(簽收\)附件及說明 \/ \*預計送貨日/);
+  assert.match(out, /放行的查詢：POST http:\/\/127\.0\.0\.1:\d+\/TLW\/DeliveryPoReport\.action（送出的欄位名稱：.*isNewForm.*startPoNo.*method:query/);
+
+  // 不能出現：PO 號、店名、帳號
+  assert.doesNotMatch(out, /1053334890|台北內湖店/);
+  assert.doesNotMatch(out, new RegExp(USER));
+  assert.match(out, /== 唯讀保護 ==\n沒有擋下任何請求 ✅/);
+});
+
+test("偵察 --query-po：只能搭配廠送PO單，PO 號要 10 碼", { skip, timeout: 60_000 }, async () => {
+  const env = { TESTRITE_ENV_FILE: path.join(tmp, ".env"), TESTRITE_BASE_URL: site.url, TESTRITE_OUTPUT_DIR: path.join(tmp, "output-bad") };
+  const postsBefore = site.posts.length;
+  const wrongPage = await runCli(["recon.mjs", "--pages", "PoAttachmentQuery.action", "--query-po", "1053334890"], env);
+  assert.equal(wrongPage.status, 1);
+  assert.match(wrongPage.stderr, /--query-po 只能搭配 --pages DeliveryPoReport\.action/);
+  const badPo = await runCli(["recon.mjs", "--pages", "DeliveryPoReport.action", "--query-po", "123"], env);
+  assert.equal(badPo.status, 1);
+  assert.match(badPo.stderr, /--query-po 要是 10 碼 PO 號/);
+  // 參數錯誤時連登入都不做
+  assert.equal(site.posts.length, postsBefore);
+});
+
 test("登入：金鑰錯誤時丟 LoginError，訊息不含 OTP", { skip, timeout: 60_000 }, async () => {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_EXECUTABLE || undefined });
   try {

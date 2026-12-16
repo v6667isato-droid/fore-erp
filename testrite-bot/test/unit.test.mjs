@@ -125,6 +125,8 @@ test("唯讀保護：只放行登入和這個工作的查詢", () => {
   // 只記欄位名稱，不記值
   assert.deepEqual(postFieldNames("actionType=query&startDate=2025%2F12%2F10&statusCode_A=true&actionType=x"), ["actionType", "startDate", "statusCode_A"]);
   assert.deepEqual(postFieldNames(null), []);
+  // Struts 的送出鈕名稱帶冒號，要留著才看得出按的是「查詢」還是「列印」
+  assert.deepEqual(postFieldNames("isNewForm=N&method%3Aquery=%E6%9F%A5%E8%A9%A2"), ["isNewForm", "method:query"]);
   // 追蹤碼默默丟掉
   assert.equal(decide("POST", "https://www.google-analytics.com/g/collect", rules), "drop");
 });

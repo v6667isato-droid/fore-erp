@@ -22,6 +22,7 @@ const LEGACY_PAGES = {
   // 簽收單附件頁面（attachImportPage／attachQueryPage 產生）
   "DeliveryPoReportAttachImport.action": { title: "廠送PO單送貨(簽收)附件匯入", dynamic: true },
   "PoAttachmentQuery.action": { title: "訂單附件查詢", dynamic: true },
+  "DeliveryPoReport.action": { title: "廠送PO單", dynamic: true },
   "DeliveryPoQuery.action": {
     title: "廠送PO單查詢",
     form: `<form id="qf" method="post" action="DeliveryPoQuery.action"><input type="text" name="poNo"><input type="button" value="查詢" onclick="document.getElementById('qf').submit()"></form>`,
@@ -85,6 +86,65 @@ var AttachApi = {
   }
 };
 `;
+
+/** 廠送PO單的測試資料（真實網站 2026/12/16 截圖的樣子） */
+const DELIVERY_POS = [
+  { po: "1053334890", store: "1B03 HOLA 台北內湖店", status: "待出貨", file: "" },
+  { po: "1053334909", store: "1B08 HOLA 高雄左營店", status: "待驗收", file: "1053334909.jpg" },
+  { po: "1053334924", store: "1B30 HOLA 台中大墩店", status: "已驗收", file: "1796369646925.jpg" },
+];
+
+/** 「廠送PO單」查詢表單：「查詢」和「列印」都是送出鈕，用按鈕的 name 分辨（Struts 的 method:xxx） */
+function deliveryPoForm() {
+  return `<form id="mainForm" name="mainForm" method="post" action="DeliveryPoReport.action">
+<input type="hidden" name="fid" value="deliveryPo"><input type="hidden" name="actionType" value="">
+<table class="query">
+<tr><td><input type="radio" id="isNewFormY" name="isNewForm" value="Y" checked onclick="changePrintedRadio()">未開啟訂單(含修改之訂單)</td>
+  <td><input type="radio" id="isNewFormN" name="isNewForm" value="N" onclick="changePrintedRadio()">訂單進階查詢</td></tr>
+<tr><td>訂單編號：</td><td><input type="text" id="startPoNo" name="startPoNo" onclick="changeRadio()"> ~ <input type="text" id="endPoNo" name="endPoNo" onclick="changeRadio()"></td></tr>
+</table>
+<input type="submit" name="method:query" value="查詢">
+<input type="submit" name="method:print" value="列印">
+</form>
+<script>
+function changePrintedRadio(){ var obj = document.getElementsByName("isNewForm"); if (obj[0].checked) { mainForm.reset(); } else { obj[1].checked = true; } }
+function changeRadio(){ document.getElementsByName("isNewForm")[1].checked = true; }
+</script>`;
+}
+
+/** 「廠送PO單」查詢結果：每列有說明、選檔（瀏覽…）、上傳附件、更新日期；已上傳的有刪除、下載 */
+function deliveryPoResults(form) {
+  const rows = DELIVERY_POS.filter((r) => form.isNewForm !== "N" || (r.po >= form.startPoNo && r.po <= form.endPoNo));
+  const tr = (r, i) => {
+    const open = r.status !== "已驗收";
+    return `<tr><td>0000148547</td><td>${r.store}</td><td><a href="javascript:poInfo('${r.po}','2026/08/30')">${r.po}</a></td><td>${r.status}</td>
+<td><input type="text" name="memo_${i}"><input type="text" name="fileName_${i}" value="${r.file}" readonly>
+  <input type="file" id="upload_${i}" name="upload_${i}" style="display:none" onchange="showName(${i})">
+  ${open && !r.file ? `<input type="button" value="瀏覽..." onclick="document.getElementById('upload_${i}').click()">` : ""}
+  ${r.file && open ? `<input type="button" value="刪除" onclick="delAttach(${i})">` : ""}${r.file ? `<input type="button" value="下載" onclick="downloadAttach(${i})">` : ""}</td>
+<td>${open ? `<input type="text" name="deliveryDate_${i}" value="2026/12/31">` : "2026/12/20"}</td>
+<td>${open ? `<input type="button" value="上傳附件" onclick="uploadAttach(${i})"><input type="button" value="更新日期" onclick="updateDate(${i})">` : ""}</td></tr>`;
+  };
+  return `<!doctype html><html><head><title>特力集團零售整合供應鏈平台</title></head><body><h3>廠送PO單</h3>
+<form id="resultForm" name="resultForm" method="post" action="DeliveryPoReport.action" enctype="multipart/form-data">
+<input type="hidden" name="selectedIndex" id="selectedIndex">
+<table class="grid" border="1"><tr><th>廠商編號</th><th>訂貨店別</th><th>訂單編號</th><th>驗收狀態</th><th>上傳送貨(簽收)附件及說明</th><th>*預計送貨日</th><th></th></tr>
+${rows.map(tr).join("\n")}
+</table></form>
+<script>
+function uploadAttach(i) {
+  if (document.getElementById('upload_' + i).value == '') { alert('請選擇檔案'); return; }
+  var f = document.resultForm;
+  document.getElementById('selectedIndex').value = i;
+  f.action = 'DeliveryPoReport!uploadAttach.action';
+  f.submit();
+}
+function updateDate(i) { var f = document.resultForm; document.getElementById('selectedIndex').value = i; f.action = 'DeliveryPoReport!updateDate.action'; f.submit(); }
+function delAttach(i) { if (confirm('確定刪除？')) { location.href = 'DeliveryPoReport!delAttach.action?idx=' + i; } }
+function downloadAttach(i) { window.open('DeliveryPoReport!download.action?idx=' + i); }
+function showName(i) { var v = document.getElementById('upload_' + i).value; document.getElementsByName('fileName_' + i)[0].value = v.split('\\\\').pop(); }
+</script></body></html>`;
+}
 
 /** 「訂單附件查詢」：查詢表單（POST），按「查詢」才送出 */
 function attachQueryPage() {
@@ -321,6 +381,7 @@ export async function startMockSite({
   ];
   const deleted = [];
   const printed = [];
+  const deliveryQueries = [];
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, "http://localhost");
     const loggedIn = /(^|;\s*)SESSION=ok/.test(req.headers.cookie || "");
@@ -435,6 +496,16 @@ export async function startMockSite({
       }
       if (action === "DeliveryPoReportAttachImport.action" && req.method === "GET") return html(200, attachImportPage());
       if (action === "PoAttachmentQuery.action" && req.method === "GET") return html(200, attachQueryPage());
+      if (action === "DeliveryPoReport.action" && req.method === "GET") {
+        return html(200, `<!doctype html><html><head><title>特力集團零售整合供應鏈平台</title></head><body><h3>廠送PO單</h3>${deliveryPoForm()}</body></html>`);
+      }
+      if (action === "DeliveryPoReport.action" && req.method === "POST") {
+        // 測試用來確認只按了「查詢」（不是「列印」）、查的是進階查詢的那一張 PO
+        return readForm((form) => {
+          deliveryQueries.push(form);
+          return html(200, deliveryPoResults(form));
+        });
+      }
       if (req.method === "GET") return html(200, legacyPage(action));
       return html(200, "ok"); // 任何其他 POST（例如列印）：記錄下來，測試會檢查不該出現
     }
@@ -448,6 +519,7 @@ export async function startMockSite({
     jobs,
     printed,
     deleted,
+    deliveryQueries,
     close: () => new Promise((resolve) => server.close(resolve)),
   };
 }

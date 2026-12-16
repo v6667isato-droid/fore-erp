@@ -32,7 +32,8 @@ export function decide(method, rawUrl, rules) {
 export function postFieldNames(body) {
   if (!body || body.length > 100_000) return [];
   try {
-    return [...new Set(new URLSearchParams(body).keys())].filter((k) => /^[\w.\-[\]]{1,60}$/.test(k));
+    // Struts 的送出鈕名稱會帶冒號（例如 method:query），也要列出來才分得出按了哪個鈕
+    return [...new Set(new URLSearchParams(body).keys())].filter((k) => /^[\w.:\-[\]]{1,60}$/.test(k));
   } catch {
     return [];
   }
