@@ -57,6 +57,12 @@ function go() {
   if (!confirm('確定上傳？')) return;
   document.getElementById('importForm').submit();
 }
+function uploadRow(idx) {
+  var f = document.getElementById('importForm');
+  f.action = 'DeliveryPoReport!uploadAttach.action?row=' + idx;
+  f.submit();
+}
+function formatDate(d) { return d.replace(/-/g, '/'); }
 function delAttach(poNo, id) {
   if (confirm('確定刪除？')) { location.href = 'DeliveryPoReportAttachImport!delete.action?poNo=' + poNo + '&attachId=' + id; }
 }

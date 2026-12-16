@@ -127,6 +127,9 @@ test("偵察 --detail：附件頁面列出送出網址、檔案欄位、按鈕�
   assert.match(out, /▸ checkForm\(\)（在 \/TLW\/js\/attachUpload\.js）/);
   assert.match(out, /▸ checkFile\(\)（在 \/TLW\/js\/attachUpload\.js）/);
   assert.match(out, /▸ delAttach\(\)/);
+  // 沒有按鈕呼叫、但會送資料的頁面內函式也要列（真實網站每列的「上傳附件」要查詢後才出現）；不送資料的不列
+  assert.match(out, /頁面內其他會送資料的函式.*\n +▸ uploadRow\(\)（在 頁面內第 1 段）\n(?:.*\n)*?.*\| +f\.action = 'DeliveryPoReport!uploadAttach\.action\?row=' \+ idx;/);
+  assert.doesNotMatch(out, /▸ formatDate\(\)/);
   for (const url of ["DeliveryPoReportAttachImport!upload.action", "DeliveryPoReportAttachImport!delete.action", "PoAttachmentQuery!preview.action"]) {
     assert.ok(out.includes(`  - ${url}\n`), `.action 網址缺 ${url}`);
   }

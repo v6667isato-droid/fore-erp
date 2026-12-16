@@ -1,7 +1,7 @@
 // 偵察細節（recon --detail）的純函式：找函式原始碼、追呼叫、抓 .action 網址、遮蔽
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { actionUrls, calledNames, findFunctionSource, formatDetail, maskDetail, sendLines, traceHandlers } from "../lib/recon-detail.mjs";
+import { actionUrls, calledNames, findFunctionSource, formatDetail, maskDetail, pageSendFunctions, sendLines, traceHandlers } from "../lib/recon-detail.mjs";
 
 const SCRIPT = `
 // 註解裡的 } 不能算進去
@@ -91,4 +91,14 @@ test("formatDetail：表單、檔案欄位、資料列合併、函式原始碼�
   assert.match(out, /說明文字：\n +- 檔案大小 2MB 以內/);
   assert.match(out, /- GET http:\/\/x\/TLW\/A\.action（document）/);
   assert.doesNotMatch(out, /1105712675|1053334924|menuId|id=1/);
+});
+
+test("pageSendFunctions：頁面內會送資料的函式，略過已追到的和不送資料的", () => {
+  const detail = {
+    scripts: [
+      { src: "頁面內第 1 段", inline: true, text: "function a(){ form.submit(); }\nfunction b(){ return 1; }\nfunction c(){ location.href = 'X.action'; }" },
+      { src: "/js/lib.js", inline: false, text: "function d(){ form.submit(); }" },
+    ],
+  };
+  assert.deepEqual(pageSendFunctions(detail, new Set(["a"])).map((f) => f.name), ["c"]);
 });

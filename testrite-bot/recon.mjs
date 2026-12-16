@@ -39,6 +39,7 @@ export const EXTRA_PAGES = [
   // 簽收單（第 3 步偵察，搭配 --detail）
   { name: "廠送PO單送貨(簽收)附件匯入", action: "DeliveryPoReportAttachImport.action" },
   { name: "訂單附件查詢", action: "PoAttachmentQuery.action" },
+  { name: "廠送PO單", action: "DeliveryPoReport.action" },
 ];
 
 const KNOWN_PAGES = [...TARGET_PAGES, ...EXTRA_PAGES];

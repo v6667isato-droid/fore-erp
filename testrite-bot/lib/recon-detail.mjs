@@ -301,6 +301,25 @@ export function traceHandlers(detail, { limit = 12 } = {}) {
   return found;
 }
 
+/**
+ * 頁面內（inline）script 裡定義、而且會送資料的函式（不含已經從按鈕追到的），最多 limit 個。
+ * 只看頁面內的 script：外部的 jQuery 之類函式庫太多，不列。
+ */
+export function pageSendFunctions(detail, skip = new Set(), { limit = 10 } = {}) {
+  const found = [];
+  for (const s of detail.scripts) {
+    if (!s.inline || !s.text) continue;
+    for (const m of s.text.matchAll(/function\s+([A-Za-z_$][\w$]*)\s*\(/g)) {
+      const name = m[1];
+      if (skip.has(name) || found.some((f) => f.name === name)) continue;
+      const source = findFunctionSource(s.text, name);
+      if (source && SEND_PATTERN.test(source)) found.push({ name, where: s.src, source });
+      if (found.length >= limit) return found;
+    }
+  }
+  return found;
+}
+
 /** 從整份 script 裡挑出會送資料的程式行（找不到處理函式時的備案），每個檔最多 max 行 */
 export function sendLines(text, max = 15) {
   const lines = [];
@@ -413,8 +432,19 @@ export function formatDetail(detail, { user, requests = [] } = {}) {
   out.push(`${pad}頁面和 script 裡出現的 .action 網址：${urls.size ? "" : "（沒有）"}`);
   for (const u of [...urls].sort()) out.push(`${pad}  - ${m(u)}`);
 
+  // 頁面內 script 裡其他會送資料的函式：按鈕在查詢結果才出現（例如每列的「上傳附件」）時，
+  // 按鈕還沒在畫面上也先把程式列出來，不用按查詢就知道會送去哪裡
+  const others = pageSendFunctions(detail, new Set(handlers.map((h) => h.name)));
+  if (others.length) {
+    out.push(`${pad}頁面內其他會送資料的函式（按鈕可能要查詢後才出現，這裡先列程式）：`);
+    for (const h of others) {
+      out.push(`${pad}  ▸ ${h.name}()（在 ${m(h.where)}）`);
+      for (const line of sourceLines(h.source, user)) out.push(`${pad}    | ${line}`);
+    }
+  }
+
   // 處理函式沒找到的話，列出 script 裡會送資料的程式行，至少知道送去哪裡
-  const handled = new Set(handlers.map((h) => h.where));
+  const handled = new Set([...handlers, ...others].map((h) => h.where));
   const fallback = detail.scripts
     .filter((s) => s.text && !handled.has(s.src))
     .map((s) => ({ src: s.src, lines: sendLines(s.text) }))
