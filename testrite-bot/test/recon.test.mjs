@@ -133,7 +133,7 @@ test("偵察 --detail：附件頁面列出送出網址、檔案欄位、按鈕�
   for (const url of ["DeliveryPoReportAttachImport!upload.action", "DeliveryPoReportAttachImport!delete.action", "PoAttachmentQuery!preview.action"]) {
     assert.ok(out.includes(`  - ${url}\n`), `.action 網址缺 ${url}`);
   }
-  assert.match(out, /說明文字：\n +- ※ 檔案格式限 PDF、JPG，單檔大小上限 5MB\n +- 格式下載\n +載入這頁時/);
+  assert.match(out, /說明文字：\n +- ※ 檔案格式限 PDF、JPG，單檔大小上限 5MB\n +- 格式下載\n +有表頭的表格：資料列 0、2 列.*\n +載入這頁時/);
   assert.match(out, /載入這頁時的網路請求.*\n +- GET http:\/\/127\.0\.0\.1:\d+\/TLW\/DeliveryPoReportAttachImport\.action（document）/);
 
   // 用選單名稱指定的頁面：從選單找出網址；找不到的照實說
@@ -180,27 +180,56 @@ test("偵察 --query-po：廠送PO單只按一次「查詢」，列出結果頁�
   ]);
   const queries = site.deliveryQueries.slice(queriesBefore);
   assert.equal(queries.length, 1);
-  assert.equal(queries[0]["method:query"], "查詢");
+  assert.equal(queries[0]["method:showList"], "查詢");
   assert.equal(queries[0]["method:print"], undefined);
   assert.equal(queries[0].isNewForm, "N");
   assert.equal(queries[0].startPoNo, "1053334890");
   assert.equal(queries[0].endPoNo, "1053334890");
 
-  // 結果頁：每列的上傳、更新日期都只列出來；上傳函式的原始碼要看得到送去哪裡
+  // 查詢前：下單日期的預設區間要列出來（才知道查詢有沒有被日期限制）
+  assert.match(out, /欄位裡的預設日期：startDate = 2026\/11\/17、endDate = 2026\/12\/17/);
+
+  // 結果頁：每列的上傳附件、更新日期、瀏覽（包在資料格裡的小表格）都只列出來，PO 號遮掉
   assert.match(out, /== 「廠送PO單」查一次：訂單進階查詢，指定的 PO（只按「查詢」，結果頁的按鈕都不按）==/);
-  assert.match(out, /- #resultForm：POST（multipart\/form-data） → DeliveryPoReport\.action/);
-  assert.match(out, /- 按鈕「上傳附件」（資料列裡，共 1 個）：點擊：uploadAttach\(0\)/);
-  assert.match(out, /- 按鈕「更新日期」（資料列裡，共 1 個）：點擊：updateDate\(0\)/);
-  assert.match(out, /- 按鈕「瀏覽\.\.\.」（資料列裡，共 1 個）：點擊：document\.getElementById\('upload_0'\)\.click\(\)/);
-  assert.match(out, /- name=upload_N；accept=（不限）；一次一個檔；在表單 #resultForm；看不到（可能由按鈕觸發）；資料列裡，共 1 個；onchange：showName\(0\)/);
-  assert.match(out, /▸ uploadAttach\(\)（在 頁面內第 1 段）\n(?:.*\n)*?.*\| +f\.action = 'DeliveryPoReport!uploadAttach\.action';/);
-  assert.match(out, /表頭：廠商編號 \/ 訂貨店別 \/ 訂單編號 \/ 驗收狀態 \/ 上傳送貨\(簽收\)附件及說明 \/ \*預計送貨日/);
-  assert.match(out, /放行的查詢：POST http:\/\/127\.0\.0\.1:\d+\/TLW\/DeliveryPoReport\.action（送出的欄位名稱：.*isNewForm.*startPoNo.*method:query/);
+  assert.match(out, /- #frmUpload1：GET（multipart\/form-data） → （沒寫 action，送回同一頁）；含 1 個檔案欄位/);
+  assert.match(out, /- 按鈕「上傳附件」（資料列裡，共 1 個）：點擊：doPoProcess\('<編號>', 1\)/);
+  assert.match(out, /- 按鈕「更新日期」（資料列裡，共 1 個）：點擊：doPoUpdateDate\('<編號>', 1\)/);
+  assert.match(out, /- 按鈕「瀏覽\.\.\.」（資料列裡，共 1 個）/);
+  assert.match(out, /- input\[text\] attachDescN（資料列裡，共 1 個）/);
+  assert.match(out, /- name=inputfile；id=inputfile1；accept=（不限）；一次一個檔；在表單 #frmUpload1；透明（可能疊在畫面上的按鈕上面）；onchange：addRequestQueue\(1\);/);
+  assert.match(out, /有表頭的表格：資料列 1 列（只數列數，不讀內容）/);
+  assert.match(out, /上傳大小限制欄位：maxSize = 5242880（約 5\.0 MB）/);
+  assert.match(out, /表頭：廠商編號 \/ 訂貨店別 \/ 訂單編號 \/ 上傳送貨\(簽收\)附件及說明 \/ 驗收狀態 \/ \*預計送貨日/);
+
+  // 上傳函式要整段列出來（送去哪裡在最後面），而且要找出是誰呼叫它（計時器）
+  assert.match(out, /▸ makeUploadRequest\(\)（在 頁面內第 1 段）\n(?:.*\n)*?.*\| +YAHOO\.util\.Connect\.asyncRequest\('POST', 'fileUpload\.action/);
+  assert.doesNotMatch(out, /▸ makeUploadRequest\(\)（在 頁面內第 1 段）\n(?:.*\| .*\n)*?.*…（還有 \d+ 行）\n(?:.*\| .*\n)*?.*fileUpload/);
+  assert.match(out, /▸ makeUploadRequest\(\) 被呼叫的地方：\n +- 函式 checkWorkList\(\)（在 頁面內第 1 段）/);
+  assert.match(out, /▸ checkWorkList\(\) 被呼叫的地方：\n +- 頁面內第 1 段：setInterval\("checkWorkList\(\)", 500\);/);
+  assert.match(out, /▸ doPoProcess\(\)（在 頁面內第 1 段）\n(?:.*\n)*?.*\| +.*url: "DeliveryPoReport!doPoProcess\.action"/);
+  assert.match(out, /放行的查詢：POST http:\/\/127\.0\.0\.1:\d+\/TLW\/DeliveryPoReport\.action（送出的欄位名稱：.*isNewForm.*startPoNo.*method:showList/);
 
   // 不能出現：PO 號、店名、帳號
   assert.doesNotMatch(out, /1053334890|台北內湖店/);
   assert.doesNotMatch(out, new RegExp(USER));
   assert.match(out, /== 唯讀保護 ==\n沒有擋下任何請求 ✅/);
+});
+
+test("偵察 --query-po：查不到那張 PO 時，報告要看得出結果是空的", { skip, timeout: 180_000 }, async () => {
+  const postsBefore = site.posts.length;
+  const result = await runCli(["recon.mjs", "--pages", "DeliveryPoReport.action", "--detail", "--query-po", "1053330000"], {
+    TESTRITE_ENV_FILE: path.join(tmp, ".env"),
+    TESTRITE_BASE_URL: site.url,
+    TESTRITE_OUTPUT_DIR: path.join(tmp, "output-query-empty"),
+  });
+  const out = result.stdout;
+  assert.equal(result.status, 0, `偵察失敗：\n${result.stderr}\n${out}`);
+  assert.deepEqual(site.posts.slice(postsBefore).slice(-1), ["POST /TLW/DeliveryPoReport.action"]);
+  const after = out.slice(out.indexOf("查一次"));
+  assert.match(after, /頁面提示：查無資料/);
+  assert.match(after, /有表頭的表格：資料列 0 列/);
+  assert.doesNotMatch(after, /按鈕「上傳附件」/);
+  assert.doesNotMatch(out, /1053330000/);
 });
 
 test("偵察 --query-po：只能搭配廠送PO單，PO 號要 10 碼", { skip, timeout: 60_000 }, async () => {

@@ -1,7 +1,7 @@
 // 偵察細節（recon --detail）的純函式：找函式原始碼、追呼叫、抓 .action 網址、遮蔽
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { actionUrls, calledNames, findFunctionSource, formatDetail, maskDetail, pageSendFunctions, sendLines, traceHandlers } from "../lib/recon-detail.mjs";
+import { actionUrls, calledNames, findCallers, findFunctionSource, formatDetail, maskDetail, pageSendFunctions, sendLines, traceHandlers } from "../lib/recon-detail.mjs";
 
 const SCRIPT = `
 // 註解裡的 } 不能算進去
@@ -101,4 +101,48 @@ test("pageSendFunctions：頁面內會送資料的函式，略過已追到的和
     ],
   };
   assert.deepEqual(pageSendFunctions(detail, new Set(["a"])).map((f) => f.name), ["c"]);
+});
+
+test("findCallers：往上找出是誰呼叫上傳函式（計時器、body onload），不把網址和遞迴當成呼叫", () => {
+  const text = [
+    "function upload(){ if (retry) upload(); location.href = 'X!upload.action'; }",
+    "function poll(){",
+    "  if (queue.length) { upload(); }",
+    "}",
+    'setInterval("poll()", 500);',
+    "var del = function(){ location.href = 'Y!upload.action'; };",
+  ].join("\n");
+  const detail = { scripts: [{ src: "頁面內第 1 段", inline: true, text }], onload: "init(); poll();" };
+  const { calls, functions } = findCallers(detail, ["upload"]);
+  assert.deepEqual(calls, [
+    { target: "upload", sites: [{ where: "頁面內第 1 段", caller: "poll" }] },
+    {
+      target: "poll",
+      sites: [
+        { where: "頁面內第 1 段", line: 'setInterval("poll()", 500);' },
+        { where: "頁面載入（body onload）", line: "init(); poll();" },
+      ],
+    },
+  ]);
+  assert.deepEqual(functions.map((f) => f.name), ["poll"]);
+  assert.match(functions[0].source, /^function poll\(\)\{\n {2}if \(queue\.length\) \{ upload\(\); \}\n\}$/);
+});
+
+test("formatDetail：資料列數、查無資料提示、預設日期、大小限制（大小限制不套 8 位數遮蔽）", () => {
+  const out = formatDetail(
+    {
+      ...DETAIL,
+      dataRows: [0],
+      notices: ["查無資料"],
+      prefilledDates: [{ name: "startDate", value: "2026/11/17" }],
+      sizeLimits: [{ name: "maxSize", value: "10485760" }],
+      onload: "init()",
+    },
+    {},
+  ).join("\n");
+  assert.match(out, /有表頭的表格：資料列 0 列（只數列數，不讀內容）/);
+  assert.match(out, /頁面提示：查無資料/);
+  assert.match(out, /欄位裡的預設日期：startDate = 2026\/11\/17/);
+  assert.match(out, /上傳大小限制欄位：maxSize = 10485760（約 10\.0 MB）/);
+  assert.match(out, /頁面載入時執行（body onload）：init\(\)/);
 });

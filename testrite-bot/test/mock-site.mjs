@@ -102,8 +102,9 @@ function deliveryPoForm() {
 <tr><td><input type="radio" id="isNewFormY" name="isNewForm" value="Y" checked onclick="changePrintedRadio()">未開啟訂單(含修改之訂單)</td>
   <td><input type="radio" id="isNewFormN" name="isNewForm" value="N" onclick="changePrintedRadio()">訂單進階查詢</td></tr>
 <tr><td>訂單編號：</td><td><input type="text" id="startPoNo" name="startPoNo" onclick="changeRadio()"> ~ <input type="text" id="endPoNo" name="endPoNo" onclick="changeRadio()"></td></tr>
+<tr><td>下單日期：</td><td><input type="text" id="startDate" name="startDate" value="2026/11/17" readonly> ~ <input type="text" id="endDate" name="endDate" value="2026/12/17" readonly></td></tr>
 </table>
-<input type="submit" name="method:query" value="查詢">
+<input type="submit" name="method:showList" value="查詢">
 <input type="submit" name="method:print" value="列印">
 </form>
 <script>
@@ -112,37 +113,80 @@ function changeRadio(){ document.getElementsByName("isNewForm")[1].checked = tru
 </script>`;
 }
 
-/** 「廠送PO單」查詢結果：每列有說明、選檔（瀏覽…）、上傳附件、更新日期；已上傳的有刪除、下載 */
+/**
+ * 「廠送PO單」查詢結果（照真實網站 2026/12/17 偵察到的結構）：
+ * 表格上方有 20 組上傳表單（frmUpload1～20，每組一個 inputfile，透明疊在每列的「瀏覽...」上），
+ * 選檔只排進佇列，由 setInterval 定時呼叫 makeUploadRequest() 上傳到 fileUpload.action；
+ * 每列的「上傳附件」呼叫 doPoProcess()，「更新日期」呼叫 doPoUpdateDate()。
+ */
 function deliveryPoResults(form) {
   const rows = DELIVERY_POS.filter((r) => form.isNewForm !== "N" || (r.po >= form.startPoNo && r.po <= form.endPoNo));
-  const tr = (r, i) => {
+  const slot = (i) => `<form id="frmUpload${i}" name="frmUpload${i}" method="get" enctype="multipart/form-data" style="position:absolute;opacity:0">
+<input type="file" id="inputfile${i}" name="inputfile" onchange="addRequestQueue(${i});"><input type="hidden" id="maxSize${i}" name="maxSize" value="5242880">
+<input type="hidden" id="attach_sourceName_${i}" name="attach_sourceName_${i}"><input type="hidden" id="checkImgType_${i}" name="checkImgType_${i}">
+<input type="hidden" id="imgW_${i}" name="imgW_${i}"><input type="hidden" id="imgH_${i}" name="imgH_${i}"></form>`;
+  const tr = (r, idx) => {
+    const i = idx + 1;
     const open = r.status !== "已驗收";
-    return `<tr><td>0000148547</td><td>${r.store}</td><td><a href="javascript:poInfo('${r.po}','2026/08/30')">${r.po}</a></td><td>${r.status}</td>
-<td><input type="text" name="memo_${i}"><input type="text" name="fileName_${i}" value="${r.file}" readonly>
-  <input type="file" id="upload_${i}" name="upload_${i}" style="display:none" onchange="showName(${i})">
-  ${open && !r.file ? `<input type="button" value="瀏覽..." onclick="document.getElementById('upload_${i}').click()">` : ""}
-  ${r.file && open ? `<input type="button" value="刪除" onclick="delAttach(${i})">` : ""}${r.file ? `<input type="button" value="下載" onclick="downloadAttach(${i})">` : ""}</td>
-<td>${open ? `<input type="text" name="deliveryDate_${i}" value="2026/12/31">` : "2026/12/20"}</td>
-<td>${open ? `<input type="button" value="上傳附件" onclick="uploadAttach(${i})"><input type="button" value="更新日期" onclick="updateDate(${i})">` : ""}</td></tr>`;
+    return `<tr><td><input type="checkbox" name="poNo" value="${r.po}"></td><td>0000148547</td><td>${r.store}</td><td><a href="javascript:poInfo('${r.po}','2026/08/30')">${r.po}</a></td>
+<td><table><tr><td><input type="text" id="attachDesc${i}" name="attachDesc${i}"><input type="text" id="fileLabel${i}" value="${r.file}" readonly>
+  <input type="hidden" id="attachId${i}" value="${r.file ? "88001" : ""}"><span id="ProgressStatus${i}" style="display:none"><span id="ProgressBar${i}"></span></span>
+  ${open && !r.file ? `<input type="button" value="瀏覽...">` : ""}
+  ${r.file && open ? `<input type="button" id="deleteButton${i}" value="刪除" onclick="doDelete(${i})">` : ""}${r.file ? `<input type="button" id="downloadButton${i}" value="下載" onclick="doDownload(${i})">` : ""}</td></tr></table></td>
+<td id="specStatus${i}">${r.status}</td>
+<td>${open ? `<input type="text" id="expShipDate${i}" value="2026/12/31">` : "2026/12/20"}</td>
+<td>${open ? `<input type="button" value="上傳附件" onclick="doPoProcess('${r.po}', ${i})"><input type="button" value="更新日期" onclick="doPoUpdateDate('${r.po}', ${i})">` : ""}</td></tr>`;
   };
+  const uploadIfs = Array.from({ length: 20 }, (_, k) => k + 1)
+    .map((k) => `${k === 1 ? "" : "  else "}if (runningSEQ == ${k}) {\n    savePrefixName = document.getElementById("attachId${k}").value;\n  }`)
+    .join("\n");
   return `<!doctype html><html><head><title>特力集團零售整合供應鏈平台</title></head><body><h3>廠送PO單</h3>
-<form id="resultForm" name="resultForm" method="post" action="DeliveryPoReport.action" enctype="multipart/form-data">
-<input type="hidden" name="selectedIndex" id="selectedIndex">
-<table class="grid" border="1"><tr><th>廠商編號</th><th>訂貨店別</th><th>訂單編號</th><th>驗收狀態</th><th>上傳送貨(簽收)附件及說明</th><th>*預計送貨日</th><th></th></tr>
-${rows.map(tr).join("\n")}
-</table></form>
+${Array.from({ length: 20 }, (_, k) => slot(k + 1)).join("\n")}
+<form id="mainForm" name="mainForm" method="post" action="DeliveryPoReport.action">
+<table class="grid" border="1"><tr><th><input type="checkbox" onclick="for(i=0;i<this.form.elements.length;i++){if(this.form.elements[i].name=='poNo'){this.form.elements[i].checked=this.checked;}}"></th>
+<th>廠商編號</th><th>訂貨店別</th><th>訂單編號</th><th>上傳送貨(簽收)附件及說明</th><th>驗收狀態</th><th>*預計送貨日</th><th></th></tr>
+${rows.length ? rows.map(tr).join("\n") : `<tr><td colspan="8">查無資料</td></tr>`}
+</table>
+<input type="submit" name="method:print" value="列印"><input type="submit" name="method:back" value="回上頁">
+</form>
 <script>
-function uploadAttach(i) {
-  if (document.getElementById('upload_' + i).value == '') { alert('請選擇檔案'); return; }
-  var f = document.resultForm;
-  document.getElementById('selectedIndex').value = i;
-  f.action = 'DeliveryPoReport!uploadAttach.action';
-  f.submit();
+var workList = new Array(20);
+var runningSEQ = 0;
+function addRequestQueue(seq) {
+  if (checkFileType(seq)) {
+    workList[seq-1] = seq;
+    document.getElementById("ProgressStatus" + seq).style.display = "";
+  }
 }
-function updateDate(i) { var f = document.resultForm; document.getElementById('selectedIndex').value = i; f.action = 'DeliveryPoReport!updateDate.action'; f.submit(); }
-function delAttach(i) { if (confirm('確定刪除？')) { location.href = 'DeliveryPoReport!delAttach.action?idx=' + i; } }
-function downloadAttach(i) { window.open('DeliveryPoReport!download.action?idx=' + i); }
-function showName(i) { var v = document.getElementById('upload_' + i).value; document.getElementsByName('fileName_' + i)[0].value = v.split('\\\\').pop(); }
+function checkFileType(seq) {
+  var filename = document.getElementById("inputfile" + seq).value;
+  if (filename.indexOf("&") != -1) { alert("上傳檔名不可有[&],[']字元!!"); return false; }
+  return true;
+}
+function checkWorkList() {
+  for (var i = 0; i < workList.length; i++) {
+    if (workList[i]) { runningSEQ = workList[i]; workList[i] = 0; makeUploadRequest(); return; }
+  }
+}
+function makeUploadRequest() {
+  var maxSize = document.getElementById('maxSize' + runningSEQ).value;
+  var savePrefixName = '';
+${uploadIfs}
+  var formObject = document.getElementById("frmUpload" + runningSEQ);
+  YAHOO.util.Connect.setForm(formObject, true);
+  YAHOO.util.Connect.asyncRequest('POST', 'fileUpload.action?maxSize=' + maxSize + '&savePrefixName=' + savePrefixName, uploadCallback);
+}
+function doPoProcess(poNo, index) {
+  var attachDesc = $('#attachDesc' + index).val();
+  var attachId = $('#attachId' + index).val();
+  $.ajax({ type: "POST", url: "DeliveryPoReport!doPoProcess.action", data: { 'poNo': poNo, 'attachDesc': attachDesc, 'attachId': attachId } });
+}
+function doPoUpdateDate(poNo, index) {
+  $.ajax({ type: "POST", url: "DeliveryPoReport!doPoUpdateDate.action", data: { 'poNo': poNo, 'expShipDate': $('#expShipDate' + index).val() } });
+}
+function doDownload(seq) { document.fileUploadForm.submit(); }
+function doDelete(seq) { if (confirm('確定刪除？')) { location.href = 'DeliveryPoReport!doDelete.action?seq=' + seq; } }
+setInterval("checkWorkList()", 500);
 </script></body></html>`;
 }
 

@@ -86,12 +86,16 @@ function extractStructure() {
     if (prev) return clean(prev.textContent).slice(-40);
     return clean(el.getAttribute("placeholder") || el.getAttribute("title") || el.getAttribute("aria-label") || "");
   };
-  // 資料列：在有表頭（th）的表格裡、自己沒有 th 的列。前一格是資料，不能當標籤
+  // 資料列：在有表頭（th）的表格裡、自己沒有 th 的列。前一格是資料，不能當標籤。
+  // 資料格裡再包一層表格時往外找，直到碰到有表頭的那層表格
+  const ownTh = (table) => [...table.rows].some((r) => [...r.cells].some((c) => c.tagName === "TH"));
   const inDataRow = (el) => {
-    const tr = el.closest("tr");
-    if (!tr || tr.querySelector("th")) return false;
-    const table = tr.closest("table");
-    return Boolean(table && table.querySelector("th"));
+    for (let tr = el.closest("tr"); tr; tr = tr.parentElement && tr.parentElement.closest("tr")) {
+      const table = tr.closest("table");
+      if (!table) return false;
+      if (ownTh(table)) return ![...tr.cells].some((c) => c.tagName === "TH");
+    }
+    return false;
   };
   const controls = [...document.querySelectorAll("input, select, textarea")]
     .filter((el) => el.type !== "hidden" && !["button", "submit", "image", "reset"].includes(el.type) && visible(el))

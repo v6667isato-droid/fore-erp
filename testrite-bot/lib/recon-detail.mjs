@@ -20,12 +20,17 @@ export async function extractDetail() {
     const st = getComputedStyle(el);
     return r.width > 0 && r.height > 0 && st.visibility !== "hidden" && st.display !== "none";
   };
-  // 資料列：在有表頭（th）的表格裡、自己沒有 th 的列。這裡的文字是資料，不能當標籤印出來
+  // 資料列：在有表頭（th）的表格裡、自己沒有 th 的列。這裡的文字是資料，不能當標籤印出來。
+  // 資料格裡再包一層表格（舊系統常見）時往外找，直到碰到有表頭的那層表格
+  const ownTh = (table) => [...table.rows].some((r) => [...r.cells].some((c) => c.tagName === "TH"));
+  const isHeaderRow = (tr) => [...tr.cells].some((c) => c.tagName === "TH");
   const inDataRow = (el) => {
-    const tr = el.closest("tr");
-    if (!tr || tr.querySelector("th")) return false;
-    const table = tr.closest("table");
-    return Boolean(table && table.querySelector("th"));
+    for (let tr = el.closest("tr"); tr; tr = tr.parentElement && tr.parentElement.closest("tr")) {
+      const table = tr.closest("table");
+      if (!table) return false;
+      if (ownTh(table)) return !isHeaderRow(tr);
+    }
+    return false;
   };
   const formRef = (f) => (f ? f.id || f.getAttribute("name") || `第 ${[...document.forms].indexOf(f) + 1} 個表單` : "");
 
@@ -50,6 +55,12 @@ export async function extractDetail() {
     form: formRef(el.form),
     onchange: cut(el.getAttribute("onchange"), 200),
     inDataRow: inDataRow(el),
+    // 透明或疊在別處的檔案欄位：畫面上看到的「瀏覽...」可能是另一個按鈕，實際選檔的是這個
+    // （opacity 不會繼承，所以自己和外層都要看）
+    transparent: (() => {
+      for (let n = el; n && n.nodeType === 1; n = n.parentElement) if (getComputedStyle(n).opacity === "0") return true;
+      return false;
+    })(),
   }));
 
   const clickables = [
@@ -140,6 +151,35 @@ export async function extractDetail() {
     .filter((t) => t.length >= 2 && t.length <= 160 && hintPattern.test(t))
     .filter((t) => !(t.length <= 12 && /[：:]$/.test(t)));
 
+  // 有表頭的表格各有幾列資料（只數列數；只有一格的列多半是「查無資料」之類的訊息，不算）
+  const dataRows = [...document.querySelectorAll("table")]
+    .filter((t) => ownTh(t) && visible(t))
+    .map((t) => [...t.rows].filter((r) => !isHeaderRow(r) && r.cells.length >= 2).length);
+
+  // 「查無資料」這類提示：短句、固定用語，不是資料，資料列裡的也讀
+  const noticePattern = /查無|無資料|沒有資料|無符合|no data|no record|not found/i;
+  const notices = [...document.querySelectorAll("body *")]
+    .filter((el) => !["SCRIPT", "STYLE", "OPTION", "SELECT", "TEXTAREA"].includes(el.tagName) && visible(el))
+    .map((el) => clean([...el.childNodes].filter((n) => n.nodeType === Node.TEXT_NODE).map((n) => n.textContent).join(" ")))
+    .filter((t) => t.length >= 2 && t.length <= 30 && noticePattern.test(t));
+
+  // 查詢欄位的預設日期（例如下單日期區間）：日期不是敏感資料，列出來才知道查詢有沒有被日期限制
+  const datePattern = /^\d{4}[/-]\d{1,2}[/-]\d{1,2}$/;
+  const prefilledDates = [...document.querySelectorAll('input[type="text"], input:not([type])')]
+    .filter((el) => !inDataRow(el) && datePattern.test((el.value || "").trim()))
+    .map((el) => ({ name: el.name || el.id || "", value: el.value.trim() }))
+    .slice(0, 10);
+
+  // 上傳大小限制（隱藏欄位，例如 maxSize）：只收純數字
+  const sizeLimits = [];
+  for (const el of document.querySelectorAll('input[type="hidden"]')) {
+    const name = el.name || el.id || "";
+    const value = (el.value || "").trim();
+    if (!/max.?size|max.?file|file.?size|size.?limit/i.test(name) || !/^\d{1,12}$/.test(value)) continue;
+    if (!sizeLimits.some((x) => x.value === value)) sizeLimits.push({ name, value });
+    if (sizeLimits.length >= 5) break;
+  }
+
   return {
     url: location.pathname,
     forms,
@@ -148,6 +188,11 @@ export async function extractDetail() {
     scripts,
     htmlActions,
     hints: [...new Set(hints)].slice(0, 20),
+    dataRows,
+    notices: [...new Set(notices)].slice(0, 5),
+    prefilledDates,
+    sizeLimits,
+    onload: clean(document.body?.getAttribute("onload")).slice(0, 300),
   };
 }
 
@@ -246,7 +291,7 @@ export function findFunctionSource(text, name) {
     if (!m) continue;
     const open = text.indexOf("{", m.index + m[0].length - 1);
     if (open === -1) continue;
-    const close = matchBrace(text, open);
+    const close = matchBrace(text, open, 30_000);
     const startAt = m.index + (m[0].match(/^[^\w$]/) ? 1 : 0);
     if (close === -1) return `${text.slice(startAt, open + 2_000)}\n…（太長，只列開頭）`;
     return text.slice(startAt, close + 1);
@@ -318,6 +363,78 @@ export function pageSendFunctions(detail, skip = new Set(), { limit = 10 } = {})
     }
   }
   return found;
+}
+
+/** 一段 script 裡所有具名函式的位置（function x(){…}、x = function(){…}） */
+function definedFunctions(text) {
+  const defs = [];
+  const patterns = [/function\s+([A-Za-z_$][\w$]*)\s*\(/g, /(?:^|[^\w$.])([A-Za-z_$][\w$]*)\s*=\s*function\b[^(]*\(/g];
+  for (const re of patterns) {
+    for (const m of text.matchAll(re)) {
+      const open = text.indexOf("{", m.index + m[0].length - 1);
+      if (open === -1) continue;
+      const close = matchBrace(text, open, 30_000);
+      if (close === -1) continue;
+      const start = m.index + (/^[^\w$]/.test(m[0]) ? 1 : 0);
+      defs.push({ name: m[1], start, end: close + 1, source: text.slice(start, close + 1) });
+    }
+  }
+  return defs;
+}
+
+/**
+ * 誰會呼叫這些函式（往上追 depth 層）：找出上傳之類的動作是怎麼被觸發的
+ * （例如選檔只排進佇列，另有 setInterval 定時呼叫上傳函式）。只看頁面內的 script 和 body onload。
+ * @returns {{ calls: { target: string, sites: { where: string, caller?: string, line?: string }[] }[],
+ *             functions: { name: string, where: string, source: string }[] }}
+ */
+export function findCallers(detail, targets, { depth = 2, maxFunctions = 6, maxSites = 10 } = {}) {
+  const sources = detail.scripts.filter((s) => s.inline && s.text).map((s) => ({ where: s.src, text: s.text }));
+  if (detail.onload) sources.push({ where: "頁面載入（body onload）", text: detail.onload });
+  const defsBySource = new Map(sources.map((src) => [src, definedFunctions(src.text)]));
+  const calls = [];
+  const functions = [];
+  const seen = new Set(targets);
+  let queue = [...targets];
+  for (let level = 0; level < depth && queue.length; level++) {
+    const next = [];
+    for (const target of queue) {
+      // 呼叫或當成參數傳（setInterval(f, …)、"f()" 字串）都算；宣告本身、網址裡的同名字（X!f.action）不算
+      const ref = new RegExp(`(?:^|[^\\w$.!/])${escapeRe(target)}(?![\\w$]|\\.action)`, "g");
+      const sites = [];
+      for (const src of sources) {
+        const defs = defsBySource.get(src);
+        for (const m of src.text.matchAll(ref)) {
+          const at = m.index + (/^[^\w$.!/]/.test(m[0]) ? 1 : 0);
+          const before = src.text.slice(Math.max(0, at - 9), at);
+          const after = src.text.slice(at + target.length, at + target.length + 12);
+          if (/function\s+$/.test(before) || /^\s*=\s*function\b/.test(after)) continue;
+          const around = defs.filter((d) => d.start <= at && at < d.end).sort((a, b) => a.end - a.start - (b.end - b.start));
+          // 自己呼叫自己（遞迴）不算
+          if (around[0]?.name === target) continue;
+          const inside = around[0];
+          if (inside) {
+            if (sites.some((x) => x.caller === inside.name)) continue;
+            sites.push({ where: src.where, caller: inside.name });
+            if (!seen.has(inside.name)) {
+              seen.add(inside.name);
+              next.push(inside.name);
+              if (functions.length < maxFunctions) functions.push({ name: inside.name, where: src.where, source: inside.source });
+            }
+          } else {
+            const lineStart = src.text.lastIndexOf("\n", at) + 1;
+            const lineEnd = src.text.indexOf("\n", at);
+            const line = src.text.slice(lineStart, lineEnd === -1 ? undefined : lineEnd).trim();
+            if (line && !sites.some((x) => x.line === line)) sites.push({ where: src.where, line });
+          }
+          if (sites.length >= maxSites) break;
+        }
+      }
+      calls.push({ target, sites });
+    }
+    queue = next;
+  }
+  return { calls, functions };
 }
 
 /** 從整份 script 裡挑出會送資料的程式行（找不到處理函式時的備案），每個檔最多 max 行 */
@@ -396,6 +513,7 @@ export function formatDetail(detail, { user, requests = [] } = {}) {
       f.multiple ? "可多選" : "一次一個檔",
       f.form && `在表單 #${m(f.form)}`,
       !f.visible && "看不到（可能由按鈕觸發）",
+      f.visible && f.transparent && "透明（可能疊在畫面上的按鈕上面）",
       f.disabled && "停用",
       f.inDataRow && `資料列裡，共 ${count} 個`,
       f.onchange && `onchange：${m(f.onchange)}`,
@@ -424,7 +542,7 @@ export function formatDetail(detail, { user, requests = [] } = {}) {
   out.push(`${pad}按鈕背後的函式（從 script 原始碼找到的）：${handlers.length ? "" : "（找不到）"}`);
   for (const h of handlers) {
     out.push(`${pad}  ▸ ${h.name}()（在 ${m(h.where)}）`);
-    for (const line of sourceLines(h.source, user)) out.push(`${pad}    | ${line}`);
+    for (const line of sourceLines(h.source, user, 60)) out.push(`${pad}    | ${line}`);
   }
 
   const urls = new Set(detail.htmlActions.map((u) => stripUrl(u)).filter((u) => u && u !== ".action"));
@@ -439,7 +557,27 @@ export function formatDetail(detail, { user, requests = [] } = {}) {
     out.push(`${pad}頁面內其他會送資料的函式（按鈕可能要查詢後才出現，這裡先列程式）：`);
     for (const h of others) {
       out.push(`${pad}  ▸ ${h.name}()（在 ${m(h.where)}）`);
-      for (const line of sourceLines(h.source, user)) out.push(`${pad}    | ${line}`);
+      // 送資料的函式整段列出來（送去哪個網址、帶哪些參數常在最後面）
+      for (const line of sourceLines(h.source, user, 150)) out.push(`${pad}    | ${line}`);
+    }
+
+    // 這些函式是誰呼叫的：沒有按鈕直接呼叫的（例如選檔後由計時器上傳），要往上追才知道怎麼觸發
+    const printed = new Set([...handlers, ...others].map((h) => h.name));
+    const { calls, functions } = findCallers(detail, others.map((h) => h.name));
+    const shown = calls.filter((c) => c.sites.length);
+    if (shown.length) {
+      out.push(`${pad}誰會呼叫這些送資料的函式（找出怎麼觸發）：`);
+      for (const c of shown) {
+        out.push(`${pad}  ▸ ${c.target}() 被呼叫的地方：`);
+        for (const site of c.sites) {
+          if (site.caller) out.push(`${pad}    - 函式 ${site.caller}()（在 ${m(site.where)}）`);
+          else out.push(`${pad}    - ${m(site.where)}：${m(site.line).slice(0, 160)}`);
+        }
+      }
+      for (const f of functions.filter((x) => !printed.has(x.name))) {
+        out.push(`${pad}  ▸ ${f.name}()（在 ${m(f.where)}）`);
+        for (const line of sourceLines(f.source, user, 60)) out.push(`${pad}    | ${line}`);
+      }
     }
   }
 
@@ -464,6 +602,18 @@ export function formatDetail(detail, { user, requests = [] } = {}) {
 
   out.push(`${pad}說明文字：${detail.hints.length ? "" : "（沒有）"}`);
   for (const h of detail.hints) out.push(`${pad}  - ${m(h)}`);
+
+  const dataRows = detail.dataRows || [];
+  if (dataRows.length) out.push(`${pad}有表頭的表格：資料列 ${dataRows.join("、")} 列（只數列數，不讀內容）`);
+  if (detail.notices?.length) out.push(`${pad}頁面提示：${detail.notices.map((t) => m(t)).join(" / ")}`);
+  if (detail.prefilledDates?.length) {
+    out.push(`${pad}欄位裡的預設日期：${detail.prefilledDates.map((d) => `${m(d.name) || "（沒有名稱）"} = ${d.value}`).join("、")}`);
+  }
+  // 大小限制是設定值不是資料，不套 8 位數遮蔽（例如 10485760 = 10 MB）
+  for (const l of detail.sizeLimits || []) {
+    out.push(`${pad}上傳大小限制欄位：${m(l.name)} = ${l.value}（約 ${(Number(l.value) / 1024 / 1024).toFixed(1)} MB）`);
+  }
+  if (detail.onload) out.push(`${pad}頁面載入時執行（body onload）：${m(detail.onload)}`);
 
   out.push(`${pad}載入這頁時的網路請求（頁面、AJAX；不含圖片和 CSS）：${requests.length ? "" : "（沒有）"}`);
   for (const r of [...new Set(requests)].slice(0, 30)) out.push(`${pad}  - ${m(r)}`);
