@@ -300,6 +300,16 @@ function fillDeliveryPoQuery(po) {
   byId("endPoNo").value = po;
 }
 
+/** mainForm 會送出的欄位值（不含按鈕、檔案；單選／勾選只取有勾的） */
+function readMainFormValues() {
+  const form = document.forms.mainForm;
+  if (!form) return [];
+  return [...form.elements]
+    .filter((el) => el.name && !["submit", "button", "reset", "image", "file"].includes(el.type))
+    .filter((el) => !["radio", "checkbox"].includes(el.type) || el.checked)
+    .map((el) => ({ name: el.name, value: String(el.value || "").trim().slice(0, 60) }));
+}
+
 /** 細節模式：選單裡和簽收單有關的連結（只列文字和路徑，不點） */
 const DETAIL_MENU_PATTERN = /附件|簽收|廠送|安運|圖片|照片/;
 
@@ -399,6 +409,9 @@ export async function runRecon(config, { pages, detail = false, queryPo = "" } =
           }
           try {
             await frame.evaluate(fillDeliveryPoQuery, queryPo);
+            // 送出前的查詢條件（PO 號、廠編之類 8 位以上的數字會遮掉）：查不到資料時用來對照畫面上的手動查詢
+            const values = await frame.evaluate(readMainFormValues);
+            out.push(`送出前的查詢條件：${values.map((v) => `${v.name} = ${v.value ? maskDetail(v.value, { user }) : "（空白）"}`).join("、")}`);
             pageRequests = [];
             await clickButton(frame, "查詢");
           } catch (error) {

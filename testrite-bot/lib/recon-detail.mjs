@@ -157,7 +157,7 @@ export async function extractDetail() {
     .map((t) => [...t.rows].filter((r) => !isHeaderRow(r) && r.cells.length >= 2).length);
 
   // 「查無資料」這類提示：短句、固定用語，不是資料，資料列裡的也讀
-  const noticePattern = /查無|無資料|沒有資料|無符合|no data|no record|not found/i;
+  const noticePattern = /查無|無資料|沒有資料|無符合|共\s*\d+\s*筆|總筆數|no data|no record|not found/i;
   const notices = [...document.querySelectorAll("body *")]
     .filter((el) => !["SCRIPT", "STYLE", "OPTION", "SELECT", "TEXTAREA"].includes(el.tagName) && visible(el))
     .map((el) => clean([...el.childNodes].filter((n) => n.nodeType === Node.TEXT_NODE).map((n) => n.textContent).join(" ")))

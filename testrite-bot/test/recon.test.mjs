@@ -186,6 +186,8 @@ test("偵察 --query-po：廠送PO單只按一次「查詢」，列出結果頁�
   assert.equal(queries[0].startPoNo, "1053334890");
   assert.equal(queries[0].endPoNo, "1053334890");
 
+  // 送出前的查詢條件：PO 號遮掉，其他照列
+  assert.match(out, /送出前的查詢條件：fid = deliveryPo、actionType = （空白）、isNewForm = N、startPoNo = <編號>、endPoNo = <編號>、startDate = 2026\/11\/17、endDate = 2026\/12\/17/);
   // 查詢前：下單日期的預設區間要列出來（才知道查詢有沒有被日期限制）
   assert.match(out, /欄位裡的預設日期：startDate = 2026\/11\/17、endDate = 2026\/12\/17/);
 
