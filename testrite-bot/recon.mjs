@@ -13,6 +13,8 @@
 //       npm run recon -- --pages DeliveryPoReport.action --detail --query-po 1053334890
 //           「廠送PO單」用「訂單進階查詢」查這一張 PO，只按一次「查詢」，再讀結果頁（每列的上傳按鈕在結果頁才有）。
 //           Patrick 2026/12/16 同意；唯讀保護只放行這一頁的查詢，送出內容像列印、上傳、刪除、更新的照樣擋下。
+//       npm run recon -- --pages DeliveryPoReport.action --detail --query-po 1053334965 --query-date 2026/10/08
+//           查詢預設只查最近兩個月下的單；較早的單要指定下單日期（起訖都填這一天）。
 import fs from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
@@ -289,7 +291,7 @@ export const DELIVERY_PO_QUERY_POST = /^\/TLW\/DeliveryPoReport\.action$/;
 export const DELIVERY_PO_QUERY_DENY = /列印|print|upload|上傳|delete|刪除|remove|update|更新|save|儲存|import|匯入/i;
 
 /** 在「廠送PO單」的查詢表單選「訂單進階查詢」、填 PO 號區間（直接設值，不觸發廠編檢查之類的事件） */
-function fillDeliveryPoQuery(po) {
+function fillDeliveryPoQuery({ po, date }) {
   const byId = (id) => {
     const el = document.getElementById(id);
     if (!el) throw new Error(`找不到欄位 #${id}`);
@@ -298,6 +300,23 @@ function fillDeliveryPoQuery(po) {
   byId("isNewFormN").checked = true;
   byId("startPoNo").value = po;
   byId("endPoNo").value = po;
+  // 指定下單日期時起訖都填這一天（日期欄是唯讀的日曆欄，直接設值；查詢條件選「下單日期」）
+  if (date) {
+    const type = byId("dateType");
+    const orderDate = [...type.options].find((o) => /下單/.test(o.textContent));
+    if (!orderDate) throw new Error("找不到「下單日期」的查詢條件");
+    type.value = orderDate.value;
+    byId("startDate").value = date;
+    byId("endDate").value = date;
+  }
+}
+
+/** YYYY/MM/DD 而且是真的日期 */
+function isValidDate(text) {
+  const m = /^(\d{4})\/(\d{2})\/(\d{2})$/.exec(text);
+  if (!m) return false;
+  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  return d.getUTCFullYear() === Number(m[1]) && d.getUTCMonth() === Number(m[2]) - 1 && d.getUTCDate() === Number(m[3]);
 }
 
 /** mainForm 會送出的欄位值（不含按鈕、檔案；單選／勾選只取有勾的） */
@@ -317,10 +336,13 @@ const DETAIL_MENU_PATTERN = /附件|簽收|廠送|安運|圖片|照片/;
  * 偵察。pages 有給的話只看那幾頁（跳過選單），否則看選單＋TARGET_PAGES。
  * detail：另外列出表單送出網址、檔案欄位、按鈕背後的 JavaScript（一樣不按按鈕）。
  * queryPo：「廠送PO單」用「訂單進階查詢」查這一張 PO，只按一次「查詢」，再讀結果頁。
- * @param {{ pages?: {name: string, action: string}[], detail?: boolean, queryPo?: string }} options
+ * queryDate：那張 PO 的下單日期（YYYY/MM/DD）；查詢預設只查最近兩個月，較早的單要指定。
+ * @param {{ pages?: {name: string, action: string}[], detail?: boolean, queryPo?: string, queryDate?: string }} options
  */
-export async function runRecon(config, { pages, detail = false, queryPo = "" } = {}) {
+export async function runRecon(config, { pages, detail = false, queryPo = "", queryDate = "" } = {}) {
   if (queryPo && !/^\d{10}$/.test(queryPo)) throw new Error("--query-po 要是 10 碼 PO 號");
+  if (queryDate && !queryPo) throw new Error("--query-date 要搭配 --query-po");
+  if (queryDate && !isValidDate(queryDate)) throw new Error("--query-date 要是 YYYY/MM/DD 格式的日期，例如 2026/10/08");
   if (queryPo && !pages?.some((p) => p.action === DELIVERY_PO_ACTION)) {
     throw new Error(`--query-po 只能搭配 --pages ${DELIVERY_PO_ACTION}`);
   }
@@ -408,7 +430,7 @@ export async function runRecon(config, { pages, detail = false, queryPo = "" } =
             continue;
           }
           try {
-            await frame.evaluate(fillDeliveryPoQuery, queryPo);
+            await frame.evaluate(fillDeliveryPoQuery, { po: queryPo, date: queryDate });
             // 送出前的查詢條件（PO 號、廠編之類 8 位以上的數字會遮掉）：查不到資料時用來對照畫面上的手動查詢
             const values = await frame.evaluate(readMainFormValues);
             out.push(`送出前的查詢條件：${values.map((v) => `${v.name} = ${v.value ? maskDetail(v.value, { user }) : "（空白）"}`).join("、")}`);
@@ -515,6 +537,7 @@ async function main() {
       pages: { type: "string", default: "" },
       detail: { type: "boolean", default: false },
       "query-po": { type: "string", default: "" },
+      "query-date": { type: "string", default: "" },
     },
   });
   const pages = values.pages
@@ -527,7 +550,7 @@ async function main() {
         : KNOWN_PAGES.find((p) => p.name === entry) || { name: entry, action: "" },
     );
   const config = getTestriteConfig();
-  const report = await runRecon(config, { pages, detail: values.detail, queryPo: values["query-po"].trim() });
+  const report = await runRecon(config, { pages, detail: values.detail, queryPo: values["query-po"].trim(), queryDate: values["query-date"].trim() });
   const dir = process.env.TESTRITE_OUTPUT_DIR || path.join(BOT_DIR, "output");
   fs.mkdirSync(dir, { recursive: true });
   const stamp = new Date().toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15);

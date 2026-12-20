@@ -89,9 +89,10 @@ var AttachApi = {
 
 /** 廠送PO單的測試資料（真實網站 2026/12/16 截圖的樣子） */
 const DELIVERY_POS = [
-  { po: "1053334890", store: "1B03 HOLA 台北內湖店", status: "待出貨", file: "" },
-  { po: "1053334909", store: "1B08 HOLA 高雄左營店", status: "待驗收", file: "1053334909.jpg" },
-  { po: "1053334924", store: "1B30 HOLA 台中大墩店", status: "已驗收", file: "1796369646925.jpg" },
+  { po: "1053334890", store: "1B03 HOLA 台北內湖店", status: "待出貨", file: "", orderDate: "2026/12/01" },
+  { po: "1053334909", store: "1B08 HOLA 高雄左營店", status: "待驗收", file: "1053334909.jpg", orderDate: "2026/11/20" },
+  // 下單日期在預設查詢區間（最近兩個月）之前：要指定日期才查得到
+  { po: "1053334924", store: "1B30 HOLA 台中大墩店", status: "已驗收", file: "1796369646925.jpg", orderDate: "2026/10/08" },
 ];
 
 /** 「廠送PO單」查詢表單：「查詢」和「列印」都是送出鈕，用按鈕的 name 分辨（Struts 的 method:xxx） */
@@ -102,7 +103,8 @@ function deliveryPoForm() {
 <tr><td><input type="radio" id="isNewFormY" name="isNewForm" value="Y" checked onclick="changePrintedRadio()">未開啟訂單(含修改之訂單)</td>
   <td><input type="radio" id="isNewFormN" name="isNewForm" value="N" onclick="changePrintedRadio()">訂單進階查詢</td></tr>
 <tr><td>訂單編號：</td><td><input type="text" id="startPoNo" name="startPoNo" onclick="changeRadio()"> ~ <input type="text" id="endPoNo" name="endPoNo" onclick="changeRadio()"></td></tr>
-<tr><td>下單日期：</td><td><input type="text" id="startDate" name="startDate" value="2026/11/17" readonly> ~ <input type="text" id="endDate" name="endDate" value="2026/12/17" readonly></td></tr>
+<tr><td><select id="dateType" name="dateType"><option value="1">下單日期</option><option value="2">預計交貨日</option></select>：</td>
+  <td><input type="text" id="startDate" name="startDate" value="2026/11/17" readonly> ~ <input type="text" id="endDate" name="endDate" value="2026/12/17" readonly></td></tr>
 </table>
 <input type="submit" name="method:showList" value="查詢">
 <input type="submit" name="method:print" value="列印">
@@ -120,7 +122,9 @@ function changeRadio(){ document.getElementsByName("isNewForm")[1].checked = tru
  * 每列的「上傳附件」呼叫 doPoProcess()，「更新日期」呼叫 doPoUpdateDate()。
  */
 function deliveryPoResults(form) {
-  const rows = DELIVERY_POS.filter((r) => form.isNewForm !== "N" || (r.po >= form.startPoNo && r.po <= form.endPoNo));
+  // 進階查詢：PO 號區間＋下單日期區間（跟真實網站一樣，日期沒涵蓋到的單查不到）
+  const inDates = (r) => !form.startDate || (r.orderDate >= form.startDate && r.orderDate <= form.endDate);
+  const rows = DELIVERY_POS.filter((r) => form.isNewForm !== "N" || (r.po >= form.startPoNo && r.po <= form.endPoNo && inDates(r)));
   const slot = (i) => `<form id="frmUpload${i}" name="frmUpload${i}" method="get" enctype="multipart/form-data" style="position:absolute;opacity:0">
 <input type="file" id="inputfile${i}" name="inputfile" onchange="addRequestQueue(${i});"><input type="hidden" id="maxSize${i}" name="maxSize" value="5242880">
 <input type="hidden" id="attach_sourceName_${i}" name="attach_sourceName_${i}"><input type="hidden" id="checkImgType_${i}" name="checkImgType_${i}">

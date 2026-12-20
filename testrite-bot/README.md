@@ -100,6 +100,7 @@ cd ~/fore-erp && git pull && cd testrite-bot && npm ci
 | `npm run recon -- --pages DeliveryPoReportAttachImport.action,PoAttachmentQuery.action --detail` | 簽收單附件頁面的細節：表單送去哪裡、檔案欄位限制、按鈕背後的程式、載入時的請求。只讀原始碼，**不按任何按鈕** |
 | `npm run recon -- --pages 廠送PO單查詢 --detail` | 不知道網址時寫選單上的名稱，登入後從選單找出對應的頁面 |
 | `npm run recon -- --pages DeliveryPoReport.action --detail --query-po 1053334890` | 「廠送PO單」用「訂單進階查詢」查**一張指定的 PO**，按一次「查詢」，列出結果頁的上傳欄位和背後的程式。防護只多放行這一個查詢（送出內容帶「列印／上傳／刪除／更新」等字樣一律擋下），結果頁的按鈕、PO 連結都不按（Patrick 2026/12/16 同意） |
+| `npm run recon -- --pages DeliveryPoReport.action --detail --query-po 1053334965 --query-date 2026/10/08` | 同上，但查詢預設只查最近兩個月下的單；較早的單加上 `--query-date` 指定下單日期（起訖都填這一天） |
 | `npm run po-status` | 查下單日期 12 個月內、所有狀態的訂單（未取消＋已取消）。畫面只印筆數、各狀態筆數、欄位對應；含金額的完整資料存成 `output/po-status-*.json`（權限 600） |
 | `npm run po-status -- --po 1105712675,1053334924` | 另外列出這幾張 PO 的狀態和發票號（不含金額） |
 | `npm run po-status -- --months 6` | 改查 6 個月（1～24） |

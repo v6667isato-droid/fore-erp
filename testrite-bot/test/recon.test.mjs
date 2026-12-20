@@ -187,7 +187,7 @@ test("偵察 --query-po：廠送PO單只按一次「查詢」，列出結果頁�
   assert.equal(queries[0].endPoNo, "1053334890");
 
   // 送出前的查詢條件：PO 號遮掉，其他照列
-  assert.match(out, /送出前的查詢條件：fid = deliveryPo、actionType = （空白）、isNewForm = N、startPoNo = <編號>、endPoNo = <編號>、startDate = 2026\/11\/17、endDate = 2026\/12\/17/);
+  assert.match(out, /送出前的查詢條件：fid = deliveryPo、actionType = （空白）、isNewForm = N、startPoNo = <編號>、endPoNo = <編號>、dateType = 1、startDate = 2026\/11\/17、endDate = 2026\/12\/17/);
   // 查詢前：下單日期的預設區間要列出來（才知道查詢有沒有被日期限制）
   assert.match(out, /欄位裡的預設日期：startDate = 2026\/11\/17、endDate = 2026\/12\/17/);
 
@@ -244,6 +244,27 @@ test("偵察 --query-po：查不到那張 PO 時，報告要看得出結果是�
   assert.doesNotMatch(out, /1053330000/);
 });
 
+test("偵察 --query-po --query-date：較早下單的 PO 指定下單日期才查得到", { skip, timeout: 180_000 }, async () => {
+  const queriesBefore = site.deliveryQueries.length;
+  const result = await runCli(
+    ["recon.mjs", "--pages", "DeliveryPoReport.action", "--detail", "--query-po", "1053334924", "--query-date", "2026/10/08"],
+    { TESTRITE_ENV_FILE: path.join(tmp, ".env"), TESTRITE_BASE_URL: site.url, TESTRITE_OUTPUT_DIR: path.join(tmp, "output-query-date") },
+  );
+  const out = result.stdout;
+  assert.equal(result.status, 0, `偵察失敗：\n${result.stderr}\n${out}`);
+  const queries = site.deliveryQueries.slice(queriesBefore);
+  assert.equal(queries.length, 1);
+  assert.equal(queries[0].dateType, "1");
+  assert.equal(queries[0].startDate, "2026/10/08");
+  assert.equal(queries[0].endDate, "2026/10/08");
+  assert.match(out, /送出前的查詢條件：.*dateType = 1、startDate = 2026\/10\/08、endDate = 2026\/10\/08/);
+  const after = out.slice(out.indexOf("查一次"));
+  assert.match(after, /有表頭的表格：資料列 1 列/);
+  assert.match(after, /- 按鈕「下載」（資料列裡，共 1 個）：點擊：doDownload\(1\)/);
+  assert.doesNotMatch(out, /1053334924|台中大墩店/);
+  assert.match(out, /== 唯讀保護 ==\n沒有擋下任何請求 ✅/);
+});
+
 test("偵察 --query-po：只能搭配廠送PO單，PO 號要 10 碼", { skip, timeout: 60_000 }, async () => {
   const env = { TESTRITE_ENV_FILE: path.join(tmp, ".env"), TESTRITE_BASE_URL: site.url, TESTRITE_OUTPUT_DIR: path.join(tmp, "output-bad") };
   const postsBefore = site.posts.length;
@@ -253,6 +274,12 @@ test("偵察 --query-po：只能搭配廠送PO單，PO 號要 10 碼", { skip, t
   const badPo = await runCli(["recon.mjs", "--pages", "DeliveryPoReport.action", "--query-po", "123"], env);
   assert.equal(badPo.status, 1);
   assert.match(badPo.stderr, /--query-po 要是 10 碼 PO 號/);
+  const dateOnly = await runCli(["recon.mjs", "--pages", "DeliveryPoReport.action", "--query-date", "2026/10/08"], env);
+  assert.equal(dateOnly.status, 1);
+  assert.match(dateOnly.stderr, /--query-date 要搭配 --query-po/);
+  const badDate = await runCli(["recon.mjs", "--pages", "DeliveryPoReport.action", "--query-po", "1053334924", "--query-date", "2026/13/40"], env);
+  assert.equal(badDate.status, 1);
+  assert.match(badDate.stderr, /--query-date 要是 YYYY\/MM\/DD 格式的日期/);
   // 參數錯誤時連登入都不做
   assert.equal(site.posts.length, postsBefore);
 });
