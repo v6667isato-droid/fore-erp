@@ -151,7 +151,20 @@ ${rows.length ? rows.map(tr).join("\n") : `<tr><td colspan="8">查無資料</td>
 </form>
 <script>
 var workList = new Array(20);
-var runningSEQ = 0;
+var runningSEQ = null;
+var sUrl = "fileUpload.action";
+var uploadCallback = {
+  upload: uploadDone,
+  failure: function(o) { alert("上傳失敗"); }
+};
+function uploadDone(o) {
+  document.getElementById("attachId" + runningSEQ).value = o.responseText;
+  document.getElementById("fileLabel" + runningSEQ).value = "ok";
+  runningSEQ = null;
+}
+function toUpdateRequest() {
+  YAHOO.util.Connect.asyncRequest('GET', 'fileUpload!progress.action?seq=' + runningSEQ, { success: function(o) {} });
+}
 function addRequestQueue(seq) {
   if (checkFileType(seq)) {
     workList[seq-1] = seq;
@@ -172,9 +185,11 @@ function makeUploadRequest() {
   var maxSize = document.getElementById('maxSize' + runningSEQ).value;
   var savePrefixName = '';
 ${uploadIfs}
+  timeId = window.setInterval(toUpdateRequest, 500);
   var formObject = document.getElementById("frmUpload" + runningSEQ);
+  var checkImgType = document.getElementById("checkImgType_" + runningSEQ).value;
   YAHOO.util.Connect.setForm(formObject, true);
-  YAHOO.util.Connect.asyncRequest('POST', 'fileUpload.action?maxSize=' + maxSize + '&savePrefixName=' + savePrefixName, uploadCallback);
+  YAHOO.util.Connect.asyncRequest('POST', sUrl + "?attachmentType=specstatusfile&seq=" + runningSEQ + "&savePrefixName=" + savePrefixName + "&maxSize=" + maxSize + "&checkImgType=" + checkImgType, uploadCallback);
 }
 function doPoProcess(poNo, index) {
   var attachDesc = $('#attachDesc' + index).val();

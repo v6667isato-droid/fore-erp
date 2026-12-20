@@ -1,7 +1,18 @@
 // 偵察細節（recon --detail）的純函式：找函式原始碼、追呼叫、抓 .action 網址、遮蔽
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { actionUrls, calledNames, findCallers, findFunctionSource, formatDetail, maskDetail, pageSendFunctions, sendLines, traceHandlers } from "../lib/recon-detail.mjs";
+import {
+  actionUrls,
+  calledNames,
+  findCallers,
+  findFunctionSource,
+  formatDetail,
+  globalsUsed,
+  maskDetail,
+  pageSendFunctions,
+  sendLines,
+  traceHandlers,
+} from "../lib/recon-detail.mjs";
 
 const SCRIPT = `
 // 註解裡的 } 不能算進去
@@ -143,6 +154,34 @@ test("formatDetail：資料列數、查無資料提示、預設日期、大小�
   assert.match(out, /有表頭的表格：資料列 0 列（只數列數，不讀內容）/);
   assert.match(out, /頁面提示：查無資料/);
   assert.match(out, /欄位裡的預設日期：startDate = 2026\/11\/17/);
-  assert.match(out, /上傳大小限制欄位：maxSize = 10485760（約 10\.0 MB）/);
+  assert.match(out, /上傳大小限制欄位：maxSize = 10485760（單位看上傳程式的註解，KB 或 bytes）/);
   assert.match(out, /頁面載入時執行（body onload）：init\(\)/);
+});
+
+test("globalsUsed：列出送資料的函式用到的最上層變數、回呼物件和被當成值傳的函式，不列區域變數", () => {
+  const text = [
+    "var runningSEQ = null;",
+    'var sUrl = "fileUpload.action";',
+    "var cb = {",
+    "  upload: done,",
+    "  failure: function(o) { alert('x'); }",
+    "};",
+    "function done(o) { runningSEQ = null; }",
+    "function poll() { return 1; }",
+    "function send() {",
+    "  var local = 1;",
+    "  timer = setInterval(poll, 500);",
+    '  YAHOO.util.Connect.asyncRequest("POST", sUrl + "?seq=" + runningSEQ + "&n=" + local, cb);',
+    "}",
+  ].join("\n");
+  const detail = { scripts: [{ src: "頁面內第 1 段", inline: true, text }] };
+  const send = findFunctionSource(text, "send");
+  const found = globalsUsed(detail, [send], { skip: new Set(["send"]) });
+  assert.deepEqual(
+    found.map((x) => `${x.kind}:${x.name}`),
+    ["function:poll", "var:sUrl", "var:runningSEQ", "var:cb", "function:done"],
+  );
+  assert.equal(found.find((x) => x.name === "sUrl").source, 'var sUrl = "fileUpload.action";');
+  assert.match(found.find((x) => x.name === "cb").source, /^var cb = \{\n {2}upload: done,\n.*\n\}$/);
+  assert.ok(!found.some((x) => x.name === "local"));
 });

@@ -198,11 +198,21 @@ test("偵察 --query-po：廠送PO單只按一次「查詢」，列出結果頁�
   assert.match(out, /- input\[text\] attachDescN（資料列裡，共 1 個）/);
   assert.match(out, /- name=inputfile；id=inputfile1；accept=（不限）；一次一個檔；在表單 #frmUpload1；透明（可能疊在畫面上的按鈕上面）；onchange：addRequestQueue\(1\);/);
   assert.match(out, /有表頭的表格：資料列 1 列（只數列數，不讀內容）/);
-  assert.match(out, /上傳大小限制欄位：maxSize = 5242880（約 5\.0 MB）/);
+  assert.match(out, /上傳大小限制欄位：maxSize = 5242880（單位看上傳程式的註解，KB 或 bytes）/);
   assert.match(out, /表頭：廠商編號 \/ 訂貨店別 \/ 訂單編號 \/ 上傳送貨\(簽收\)附件及說明 \/ 驗收狀態 \/ \*預計送貨日/);
 
   // 上傳函式要整段列出來（送去哪裡在最後面），而且要找出是誰呼叫它（計時器）
-  assert.match(out, /▸ makeUploadRequest\(\)（在 頁面內第 1 段）\n(?:.*\n)*?.*\| +YAHOO\.util\.Connect\.asyncRequest\('POST', 'fileUpload\.action/);
+  // 很長的那一行（網址參數）也要完整列出，不能截斷
+  assert.match(
+    out,
+    /▸ makeUploadRequest\(\)（在 頁面內第 1 段）\n(?:.*\n)*?.*\| +YAHOO\.util\.Connect\.asyncRequest\('POST', sUrl \+ "\?attachmentType=specstatusfile&seq=" \+ runningSEQ .*"&checkImgType=" \+ checkImgType, uploadCallback\);\n/,
+  );
+  // 網址變數、上傳完成的回呼、計時器呼叫的進度查詢都要列出來
+  assert.match(out, /這些函式用到的變數和回呼（網址、上傳完成後做什麼）：/);
+  assert.match(out, /▸ 變數 sUrl（在 頁面內第 1 段）\n +\| var sUrl = "fileUpload\.action";/);
+  assert.match(out, /▸ 變數 uploadCallback（在 頁面內第 1 段）\n +\| var uploadCallback = \{\n +\| +upload: uploadDone,/);
+  assert.match(out, /▸ uploadDone\(\)（在 頁面內第 1 段）\n +\| function uploadDone\(o\) \{/);
+  assert.match(out, /▸ toUpdateRequest\(\)（在 頁面內第 1 段）\n +\| function toUpdateRequest\(\) \{\n.*fileUpload!progress\.action/);
   assert.doesNotMatch(out, /▸ makeUploadRequest\(\)（在 頁面內第 1 段）\n(?:.*\| .*\n)*?.*…（還有 \d+ 行）\n(?:.*\| .*\n)*?.*fileUpload/);
   assert.match(out, /▸ makeUploadRequest\(\) 被呼叫的地方：\n +- 函式 checkWorkList\(\)（在 頁面內第 1 段）/);
   assert.match(out, /▸ checkWorkList\(\) 被呼叫的地方：\n +- 頁面內第 1 段：setInterval\("checkWorkList\(\)", 500\);/);

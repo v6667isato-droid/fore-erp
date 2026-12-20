@@ -311,7 +311,7 @@ export function actionUrls(text) {
 
 /** 看起來會送資料出去的程式片段（ajax、表單送出、FormData、上傳元件） */
 export const SEND_PATTERN =
-  /\.submit\s*\(|\$\.(?:ajax|post|get)\s*\(|\.ajax(?:Submit|Form)?\s*\(|FormData|XMLHttpRequest|fetch\s*\(|\.action\b|\.upload\b|uploadify|plupload|fileupload|ajaxFileUpload|\.send\s*\(|location\.href\s*=|window\.open\s*\(/i;
+  /\.submit\s*\(|\$\.(?:ajax|post|get)\s*\(|\.ajax(?:Submit|Form)?\s*\(|FormData|XMLHttpRequest|fetch\s*\(|\.action\b|\.upload\b|uploadify|plupload|fileupload|ajaxFileUpload|\.send\s*\(|asyncRequest\s*\(|location\.href\s*=|window\.open\s*\(/i;
 
 /**
  * 從可點的東西出發，在 script 裡找處理函式（再往下追一層呼叫），最多 limit 個。
@@ -437,6 +437,78 @@ export function findCallers(detail, targets, { depth = 2, maxFunctions = 6, maxS
   return { calls, functions };
 }
 
+const JS_WORDS = new Set(
+  (
+    "var let const if else for while do switch case break continue return function typeof instanceof new void delete " +
+    "true false null undefined this in of try catch finally throw document window location alert confirm Array Object " +
+    "String Number Date RegExp Math JSON parseInt parseFloat setTimeout setInterval clearTimeout clearInterval YAHOO jQuery"
+  ).split(/\s+/),
+);
+
+/** 一段程式裡用到的名稱（不含「.屬性」、關鍵字、字串裡的字） */
+function referencedNames(code) {
+  const text = String(code || "").replace(/(["'])(?:\\.|(?!\1).)*\1/g, "''");
+  const names = new Set();
+  for (const m of text.matchAll(/(?:^|[^\w$.])([A-Za-z_$][\w$]*)/g)) if (!JS_WORDS.has(m[1])) names.add(m[1]);
+  return [...names];
+}
+
+/**
+ * 送資料的函式用到的「外面」的東西：最上層的變數（例如 var sUrl = "fileUpload.action"、回呼物件），
+ * 以及只被當成值傳遞（沒有直接呼叫）的函式（例如 setInterval(toUpdateRequest, …)、回呼物件裡的 upload: done）。
+ * 只看頁面內的 script，往下追兩層。
+ * @returns {{ name: string, where: string, kind: "var" | "function", source: string }[]}
+ */
+export function globalsUsed(detail, sources, { skip = new Set(), maxItems = 20 } = {}) {
+  const scripts = detail.scripts.filter((s) => s.inline && s.text);
+  const defs = new Map(scripts.map((s) => [s, definedFunctions(s.text)]));
+  const found = [];
+  const seen = new Set(skip);
+  let queue = sources.flatMap((src) => referencedNames(src.slice(src.indexOf("{"))));
+  for (let level = 0; level < 2 && queue.length && found.length < maxItems; level++) {
+    const next = [];
+    for (const name of queue) {
+      if (seen.has(name) || found.length >= maxItems) continue;
+      seen.add(name);
+      for (const s of scripts) {
+        const fn = defs.get(s).find((d) => d.name === name);
+        if (fn) {
+          found.push({ name, where: s.src, kind: "function", source: fn.source });
+          next.push(...referencedNames(fn.source.slice(fn.source.indexOf("{"))));
+          break;
+        }
+        // 最上層的 var 宣告（不在任何函式裡）
+        const re = new RegExp(`(?:^|[;\\n])[ \\t]*(?:var|let|const)\\s+${escapeRe(name)}\\s*=`, "g");
+        let hit = null;
+        for (const m of s.text.matchAll(re)) {
+          const at = m.index + m[0].search(/\S/);
+          if (!defs.get(s).some((d) => d.start <= at && at < d.end)) {
+            hit = at;
+            break;
+          }
+        }
+        if (hit === null) continue;
+        const eq = s.text.indexOf("=", hit);
+        const valueAt = eq + 1 + (s.text.slice(eq + 1).match(/^\s*/)[0].length);
+        let end;
+        if (s.text[valueAt] === "{") end = matchBrace(s.text, valueAt, 5_000) + 1;
+        else {
+          const semi = s.text.indexOf(";", valueAt);
+          const nl = s.text.indexOf("\n", valueAt);
+          end = [semi === -1 ? Infinity : semi + 1, nl === -1 ? Infinity : nl, s.text.length].reduce((a, b) => Math.min(a, b));
+        }
+        if (end <= 0) end = Math.min(s.text.length, valueAt + 300);
+        const source = s.text.slice(hit, end);
+        found.push({ name, where: s.src, kind: "var", source });
+        next.push(...referencedNames(source.slice(source.indexOf("=") + 1)));
+        break;
+      }
+    }
+    queue = next;
+  }
+  return found;
+}
+
 /** 從整份 script 裡挑出會送資料的程式行（找不到處理函式時的備案），每個檔最多 max 行 */
 export function sendLines(text, max = 15) {
   const lines = [];
@@ -448,12 +520,12 @@ export function sendLines(text, max = 15) {
 }
 
 /** 原始碼縮成最多 maxLines 行、每行最多 160 字，遮蔽後加上「| 」 */
-function sourceLines(source, user, maxLines = 40) {
+function sourceLines(source, user, maxLines = 40, maxWidth = 160) {
   const lines = source.split("\n").filter((l) => l.trim());
   const shown = lines.slice(0, maxLines).map((l) => {
     const indent = Math.min(8, l.match(/^\s*/)[0].replace(/\t/g, "  ").length);
-    const body = maskDetail(l, { user });
-    return `${" ".repeat(indent)}${body.length > 160 ? `${body.slice(0, 160)}…` : body}`;
+    const body = maskDetail(l.trim(), { user });
+    return `${" ".repeat(indent)}${body.length > maxWidth ? `${body.slice(0, maxWidth)}…` : body}`;
   });
   if (lines.length > maxLines) shown.push(`…（還有 ${lines.length - maxLines} 行）`);
   return shown;
@@ -558,7 +630,21 @@ export function formatDetail(detail, { user, requests = [] } = {}) {
     for (const h of others) {
       out.push(`${pad}  ▸ ${h.name}()（在 ${m(h.where)}）`);
       // 送資料的函式整段列出來（送去哪個網址、帶哪些參數常在最後面）
-      for (const line of sourceLines(h.source, user, 150)) out.push(`${pad}    | ${line}`);
+      for (const line of sourceLines(h.source, user, 150, 400)) out.push(`${pad}    | ${line}`);
+    }
+
+    // 送資料的函式用到的網址變數、回呼物件、計時器呼叫的函式（例如上傳進度查詢）
+    const extras = globalsUsed(
+      detail,
+      others.map((h) => h.source),
+      { skip: new Set([...handlers, ...others].map((h) => h.name)) },
+    );
+    if (extras.length) {
+      out.push(`${pad}這些函式用到的變數和回呼（網址、上傳完成後做什麼）：`);
+      for (const x of extras) {
+        out.push(`${pad}  ▸ ${x.kind === "var" ? `變數 ${x.name}` : `${x.name}()`}（在 ${m(x.where)}）`);
+        for (const line of sourceLines(x.source, user, 60, 400)) out.push(`${pad}    | ${line}`);
+      }
     }
 
     // 這些函式是誰呼叫的：沒有按鈕直接呼叫的（例如選檔後由計時器上傳），要往上追才知道怎麼觸發
@@ -609,9 +695,9 @@ export function formatDetail(detail, { user, requests = [] } = {}) {
   if (detail.prefilledDates?.length) {
     out.push(`${pad}欄位裡的預設日期：${detail.prefilledDates.map((d) => `${m(d.name) || "（沒有名稱）"} = ${d.value}`).join("、")}`);
   }
-  // 大小限制是設定值不是資料，不套 8 位數遮蔽（例如 10485760 = 10 MB）
+  // 大小限制是設定值不是資料，不套 8 位數遮蔽。單位要看上傳程式的註解（bytes 或 KB 都有）
   for (const l of detail.sizeLimits || []) {
-    out.push(`${pad}上傳大小限制欄位：${m(l.name)} = ${l.value}（約 ${(Number(l.value) / 1024 / 1024).toFixed(1)} MB）`);
+    out.push(`${pad}上傳大小限制欄位：${m(l.name)} = ${l.value}（單位看上傳程式的註解，KB 或 bytes）`);
   }
   if (detail.onload) out.push(`${pad}頁面載入時執行（body onload）：${m(detail.onload)}`);
 
