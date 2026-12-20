@@ -90,7 +90,7 @@ var AttachApi = {
 /** 廠送PO單的測試資料（真實網站 2026/12/16 截圖的樣子） */
 const DELIVERY_POS = [
   { po: "1053334890", store: "1B03 HOLA 台北內湖店", status: "待出貨", file: "", orderDate: "2026/12/01" },
-  { po: "1053334909", store: "1B08 HOLA 高雄左營店", status: "待驗收", file: "1053334909.jpg", orderDate: "2026/11/20" },
+  { po: "1053334909", store: "1B08 HOLA 高雄左營店", status: "待驗收", file: "1053334909.jpg", orderDate: "2026/11/20", statusDate: "2026/12/18 11:20:05" },
   // 下單日期在預設查詢區間（最近兩個月）之前：要指定日期才查得到
   { po: "1053334924", store: "1B30 HOLA 台中大墩店", status: "已驗收", file: "1796369646925.jpg", orderDate: "2026/10/08" },
 ];
@@ -143,7 +143,7 @@ function deliveryPoResults(form, allRows = DELIVERY_POS, { maxRangeDays = null }
   <input type="hidden" id="attachId${i}" value="${r.attachId || (r.file ? "88001" : "")}"><span id="ProgressStatus${i}" style="display:none"><span id="ProgressBar${i}"></span></span>
   ${open && !r.file ? `<input type="button" id="fileName${i}" value="瀏覽...">` : ""}
   ${r.file && open ? `<input type="button" id="deleteButton${i}" value="刪除" onclick="doDelete(${i})">` : ""}${r.file ? `<input type="button" id="downloadButton${i}" value="下載" onclick="doDownload(${i})">` : ""}</td></tr></table></td>
-<td id="specStatus${i}">${r.status}</td>
+<td id="specStatus${i}">${r.status}</td><td id="statusDate${i}">${r.statusDate || ""}</td>
 <td>${open ? `<input type="text" id="expShipDate${i}" value="2026/12/31">` : "2026/12/20"}</td>
 <td>${open ? `<input type="button" value="上傳附件" onclick="doPoProcess('${r.po}', ${i})"><input type="button" value="更新日期" onclick="doPoUpdateDate('${r.po}', ${i})">` : ""}</td></tr>`;
   };
@@ -154,8 +154,8 @@ function deliveryPoResults(form, allRows = DELIVERY_POS, { maxRangeDays = null }
 ${Array.from({ length: 20 }, (_, k) => slot(k + 1)).join("\n")}
 <form id="mainForm" name="mainForm" method="post" action="DeliveryPoReport.action">
 <table class="grid" border="1"><tr><th><input type="checkbox" onclick="for(i=0;i<this.form.elements.length;i++){if(this.form.elements[i].name=='poNo'){this.form.elements[i].checked=this.checked;}}"></th>
-<th>廠商編號</th><th>訂貨店別</th><th>訂單編號</th><th>上傳送貨(簽收)附件及說明</th><th>驗收狀態</th><th>*預計送貨日</th><th></th></tr>
-${rows.length ? rows.map(tr).join("\n") : tooLong ? "" : `<tr><td colspan="8">查無資料</td></tr>`}
+<th>廠商編號</th><th>訂貨店別</th><th>訂單編號</th><th>上傳送貨(簽收)附件及說明</th><th>驗收狀態</th><th>狀態更新時間</th><th>*預計送貨日</th><th></th></tr>
+${rows.length ? rows.map(tr).join("\n") : tooLong ? "" : `<tr><td colspan="9">查無資料</td></tr>`}
 </table>
 <input type="submit" name="method:print" value="列印"><input type="submit" name="method:back" value="回上頁">
 </form>
@@ -726,9 +726,10 @@ export async function startMockSite({
           const row = deliveryPos.find((r) => r.po === form.poNo);
           const upload = uploads.find((u) => u.target === form.attachId);
           const ok = !processFails && row && row.status !== "已驗收" && upload;
-          if (ok) Object.assign(row, { status: "待驗收", file: upload.target, attachId: upload.target });
+          const statusDate = `2026/12/20 10:${String(10 + processed.length).padStart(2, "0")}:00`;
+          if (ok) Object.assign(row, { status: "待驗收", file: upload.target, attachId: upload.target, statusDate });
           res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
-          return res.end(JSON.stringify({ dataObj: { doPoProcessStatus: ok ? "Y" : "N", statusDate: "2026/12/20 10:00:00" } }));
+          return res.end(JSON.stringify({ dataObj: { doPoProcessStatus: ok ? "Y" : "N", statusDate } }));
         });
       }
       if (req.method === "GET") return html(200, legacyPage(action));

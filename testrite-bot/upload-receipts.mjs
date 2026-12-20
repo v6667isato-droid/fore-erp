@@ -236,7 +236,9 @@ export async function runUploadReceipts({ config, erp, options, today = taipeiTo
           line(`特力查詢：下單日期 ${found.startDate} ～ ${found.endDate} 找到${windows.length > 1 ? `（第 ${found.tries}／${windows.length} 段）` : ""}`);
           if (rows.length > 1) throw new Error(`特力查到 ${rows.length} 列同一張 PO，不知道要傳哪一列`);
           const row = rows[0];
-          line(`特力：第 ${row.index} 列，驗收狀態「${redactText(row.status, { user }) || "（空白）"}」，${row.hasFile ? "特力上已經有簽收單" : "特力上還沒有簽收單"}`);
+          line(
+            `特力：第 ${row.index} 列，驗收狀態「${redactText(row.status, { user }) || "（空白）"}」，${row.hasFile ? "特力上已經有簽收單" : "特力上還沒有簽收單"}${row.statusDate ? `，狀態更新時間 ${row.statusDate}` : ""}`,
+          );
           if (row.maxSizeKb && item.file.buffer.length > row.maxSizeKb * 1024) {
             throw new Error(`特力上傳限制 ${row.maxSizeKb}K，整理後的檔案 ${Math.round(item.file.buffer.length / 1024)}K 還是太大`);
           }
@@ -257,8 +259,9 @@ export async function runUploadReceipts({ config, erp, options, today = taipeiTo
           } else {
             target = { po: item.po, index: row.index };
             uploadStarted = true;
+            let uploaded;
             try {
-              await uploadReceiptToRow(page, query.frame, {
+              uploaded = await uploadReceiptToRow(page, query.frame, {
                 po: item.po,
                 index: row.index,
                 file: item.file,
@@ -268,7 +271,8 @@ export async function runUploadReceipts({ config, erp, options, today = taipeiTo
             } finally {
               target = null;
             }
-            line("上傳：特力回應成功（doPoProcessStatus=Y）");
+            line(`上傳：特力收到檔案 ${item.file.name}${uploaded.savedAs ? `，存成 ${uploaded.savedAs}` : ""}`);
+            line(`上傳附件：特力回應成功（doPoProcessStatus=Y）${uploaded.statusDate ? `，狀態更新時間 ${uploaded.statusDate}` : ""}`);
 
             // 上傳已經成功了：重新查詢出錯也不能記成失敗（不然下次會重傳），只附註請人工確認
             log(`${item.po}：重新查詢確認`);
@@ -285,7 +289,15 @@ export async function runUploadReceipts({ config, erp, options, today = taipeiTo
               note = `特力回應上傳成功，但重新查詢失敗（${checkError}），請人工確認`;
               line(`確認：⚠️ ${note}`);
             } else if (after && /待驗收/.test(after.status) && after.hasFile) {
-              line(`確認：重新查詢，驗收狀態「${after.status}」，有簽收單 ✅`);
+              const changed =
+                row.statusDate && after.statusDate
+                  ? after.statusDate !== row.statusDate
+                    ? `，狀態更新時間 ${row.statusDate} → ${after.statusDate}（變了，是剛剛傳的）`
+                    : `，狀態更新時間還是 ${after.statusDate}（沒變，請在特力按「下載」確認）`
+                  : after.statusDate
+                    ? `，狀態更新時間 ${after.statusDate}`
+                    : "";
+              line(`確認：重新查詢，驗收狀態「${after.status}」，有簽收單${changed} ✅`);
             } else {
               const seen = after ? `驗收狀態是「${redactText(after.status, { user }) || "（空白）"}」${after.hasFile ? "" : "、沒有簽收單"}` : "查不到這張 PO";
               note = `特力回應上傳成功，但重新查詢時${seen}，請人工確認`;

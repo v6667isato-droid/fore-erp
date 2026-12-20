@@ -44,7 +44,8 @@ export function parseUploadResponse(text) {
  * @param {import('playwright').Frame} frame 「廠送PO單」結果頁的框架
  * @param {{ po: string, index: number, file: { buffer: Buffer, name: string, mimeType: string }, user?: string,
  *           uploadTimeout?: number, onStep?: (text: string) => void }} options
- * @returns {Promise<{ processStatus: string, before: object, after: object }>} 失敗時丟出錯誤
+ * @returns {Promise<{ processStatus: string, statusDate: string, savedAs: string, before: object, after: object }>}
+ *   statusDate：特力回應的狀態更新時間；savedAs：特力收檔後存成的檔名。失敗時丟出錯誤
  */
 export async function uploadReceiptToRow(page, frame, { po, index, file, user, uploadTimeout = 90_000, onStep = () => {} }) {
   const dialogs = [];
@@ -116,8 +117,11 @@ export async function uploadReceiptToRow(page, frame, { po, index, file, user, u
       button.click({ timeout: 10_000 }),
     ]);
     let processStatus = "";
+    let statusDate = "";
     try {
-      processStatus = String((await response.json())?.dataObj?.doPoProcessStatus ?? "");
+      const data = (await response.json())?.dataObj;
+      processStatus = String(data?.doPoProcessStatus ?? "");
+      statusDate = String(data?.statusDate ?? "").trim().slice(0, 30);
     } catch {
       processStatus = `看不懂的回應（HTTP ${response.status()}）`;
     }
@@ -126,7 +130,8 @@ export async function uploadReceiptToRow(page, frame, { po, index, file, user, u
     await waitForStable(page, 20_000);
     failIfDialog("按「上傳附件」後");
     if (processStatus !== "Y") throw new Error(`按「上傳附件」後特力回應 doPoProcessStatus=${processStatus || "（空白）"}，沒有成功`);
-    return { processStatus, before, after: slot };
+    const reply = uploadReplies.length ? parseUploadResponse(uploadReplies.at(-1)) : null;
+    return { processStatus, statusDate, savedAs: slot.targetName || reply?.renameTo || "", before, after: slot };
   } finally {
     page.off("dialog", onDialog);
     page.off("response", onResponse);

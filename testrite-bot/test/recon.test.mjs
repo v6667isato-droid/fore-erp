@@ -201,7 +201,7 @@ test("偵察 --query-po：廠送PO單只按一次「查詢」，列出結果頁�
   assert.match(out, /- name=inputfile；id=inputfile1；accept=（不限）；一次一個檔；在表單 #frmUpload1；透明（可能疊在畫面上的按鈕上面）；onchange：addRequestQueue\(1\);/);
   assert.match(out, /有表頭的表格：資料列 1 列（只數列數，不讀內容）/);
   assert.match(out, /上傳大小限制欄位：maxSize = 1024（單位看上傳程式的註解，KB 或 bytes）/);
-  assert.match(out, /表頭：廠商編號 \/ 訂貨店別 \/ 訂單編號 \/ 上傳送貨\(簽收\)附件及說明 \/ 驗收狀態 \/ \*預計送貨日/);
+  assert.match(out, /表頭：廠商編號 \/ 訂貨店別 \/ 訂單編號 \/ 上傳送貨\(簽收\)附件及說明 \/ 驗收狀態 \/ 狀態更新時間 \/ \*預計送貨日/);
 
   // 上傳函式要整段列出來（送去哪裡在最後面），而且要找出是誰呼叫它（計時器）
   // 很長的那一行（網址參數）也要完整列出，不能截斷

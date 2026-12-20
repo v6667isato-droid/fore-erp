@@ -67,7 +67,7 @@ export function readMainFormValues() {
 
 /**
  * （在頁面裡執行）結果頁每一列的狀態。只回傳上傳需要的東西，不讀店名、日期之類的其他欄位。
- * 回傳 [{ index, po, status, hasFile, fileLabel, attachId, canUpload, maxSizeKb }]
+ * 回傳 [{ index, po, status, statusDate, hasFile, fileLabel, attachId, canUpload, maxSizeKb }]
  * - index：這列的序號 N（上傳欄位 #inputfileN、「上傳附件」doPoProcess('PO','N')）
  * - hasFile：特力上已經有簽收單（「下載」鈕看得到，或檔名欄有值）
  * - canUpload：這列有上傳欄位和「上傳附件」按鈕
@@ -116,14 +116,17 @@ export function readDeliveryRows() {
     }
     if (!po) po = String(box.value || "").trim();
 
-    // 驗收狀態：#specStatusN；沒有的話照表頭「驗收狀態」找同一欄
+    // 驗收狀態：#specStatusN；狀態更新時間：#statusDateN。沒有的話照表頭找同一欄
+    const table = tr.closest("table");
+    const header = table && [...table.rows].find((r) => r.querySelector("th"));
+    const byHeader = (re) => {
+      const col = header ? [...header.cells].findIndex((c) => re.test(c.textContent)) : -1;
+      return col >= 0 && tr.cells[col] ? text(tr.cells[col]) : "";
+    };
     let status = index !== null ? text(document.getElementById(`specStatus${index}`)) : "";
-    if (!status) {
-      const table = tr.closest("table");
-      const header = table && [...table.rows].find((r) => r.querySelector("th"));
-      const col = header ? [...header.cells].findIndex((c) => /驗收狀態/.test(c.textContent)) : -1;
-      if (col >= 0 && tr.cells[col]) status = text(tr.cells[col]);
-    }
+    if (!status) status = byHeader(/驗收狀態/);
+    let statusDate = index !== null ? text(document.getElementById(`statusDate${index}`)) : "";
+    if (!statusDate) statusDate = byHeader(/狀態更新時間/);
     const fileLabel = index !== null ? value(`fileLabel${index}`) : "";
     const download = index !== null ? document.getElementById(`downloadButton${index}`) : null;
     const hasUploadButton = [...tr.querySelectorAll("[onclick]")].some((el) => PROCESS.test(el.getAttribute("onclick") || ""));
@@ -131,6 +134,8 @@ export function readDeliveryRows() {
       index,
       po,
       status: status.slice(0, 30),
+      // 只留日期時間的字（上傳附件成功時特力會改成當下時間，用來分辨是不是剛傳的）
+      statusDate: (statusDate.match(/\d{4}[/-]\d{2}[/-]\d{2}(?:\s+\d{2}:\d{2}(?::\d{2})?)?/) || [""])[0],
       hasFile: visible(download) || Boolean(fileLabel),
       fileLabel,
       attachId: index !== null ? value(`attachId${index}`) : "",

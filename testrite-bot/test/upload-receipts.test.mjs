@@ -329,7 +329,10 @@ test("正式上傳：傳檔、按上傳附件、重新查詢確認，結果寫�
   const { report, out, site, db } = await runAgainstMocks(receipts, { max: "10", upload: true });
   assert.match(out, /特力簽收單上傳（正式上傳）/);
   assert.match(out, /▸ 1053334890[\s\S]*?圖片：png \d+K 1400×1400 → jpg \d+K \d+×\d+（品質 0\.\d+）/);
-  assert.match(out, /上傳：特力回應成功（doPoProcessStatus=Y）\n {2}確認：重新查詢，驗收狀態「待驗收」，有簽收單 ✅\n {2}結果：✅ 已上傳，特力驗收狀態「待驗收」\n {2}ERP：已記錄「已上傳」/);
+  assert.match(
+    out,
+    /上傳：特力收到檔案 1053334890\.jpg，存成 17963\d{8}\.jpg\n {2}上傳附件：特力回應成功（doPoProcessStatus=Y），狀態更新時間 2026\/12\/20 10:11:00\n {2}確認：重新查詢，驗收狀態「待驗收」，有簽收單，狀態更新時間 2026\/12\/20 10:11:00 ✅\n {2}結果：✅ 已上傳，特力驗收狀態「待驗收」\n {2}ERP：已記錄「已上傳」/,
+  );
   assert.match(out, /▸ 1053334909[\s\S]*?結果：☑️ 特力上已經有簽收單[\s\S]*?ERP：已記錄「已上傳」/);
   assert.match(out, /▸ 1053330000[\s\S]*?結果：❌ 失敗：[\s\S]*?ERP：已記錄「失敗」/);
   assert.match(out, /沒有擋下任何請求 ✅/);
@@ -366,7 +369,11 @@ test("正式上傳：傳檔、按上傳附件、重新查詢確認，結果寫�
 
 test("正式上傳 --replace：特力上已有簽收單也重傳，用原本的檔案編號取代", { skip, timeout: 180_000 }, async () => {
   const { report, out, site, db } = await runAgainstMocks([SCENARIO[1]], { po: "1053334909", upload: true, replace: true });
+  assert.match(out, /特力：第 1 列，驗收狀態「待驗收」，特力上已經有簽收單，狀態更新時間 2026\/12\/18 11:20:05/);
   assert.match(out, /判斷：特力上已經有簽收單（驗收狀態「待驗收」），依 --replace 重傳取代/);
+  // 重傳同一張照片：用狀態更新時間分辨是不是剛傳的
+  assert.match(out, /上傳：特力收到檔案 1053334909\.jpg，存成 88001\n/);
+  assert.match(out, /確認：重新查詢，驗收狀態「待驗收」，有簽收單，狀態更新時間 2026\/12\/18 11:20:05 → 2026\/12\/20 10:11:00（變了，是剛剛傳的） ✅/);
   assert.match(out, /結果：✅ 已上傳/);
   assert.equal(report.violations.length, 0);
   assert.deepEqual(site.uploads.map((u) => [u.seq, u.savePrefixName]), [["1", "88001"]]);
