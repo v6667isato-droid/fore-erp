@@ -107,9 +107,35 @@ export function createErpClient({ url, key, fetchImpl = fetch, retryWaits = RETR
     return out;
   }
 
+  /** 從 Storage 下載檔案（private bucket 也可以，service role 有權限），回傳 Buffer */
+  async function download(bucket, objectPath) {
+    const encoded = String(objectPath).split("/").map(encodeURIComponent).join("/");
+    const target = `${url.replace(/\/+$/, "")}/storage/v1/object/${encodeURIComponent(bucket)}/${encoded}`;
+    let res;
+    let body;
+    try {
+      res = await fetchImpl(target, { headers: { apikey: key, ...(headers.Authorization ? { Authorization: headers.Authorization } : {}) }, signal: AbortSignal.timeout(60_000) });
+      body = Buffer.from(await res.arrayBuffer());
+    } catch (error) {
+      throw new ErpError(`ERP 檔案下載連不上（${bucket}）：${hide(error.cause?.code || error.message)}`, true);
+    }
+    if (!res.ok) {
+      let detail = body.toString("utf8");
+      try {
+        const json = JSON.parse(detail);
+        detail = [json.message, json.error].filter(Boolean).join("；");
+      } catch {
+        // 不是 JSON 就用原文
+      }
+      throw new ErpError(`ERP 檔案下載失敗（${bucket}，HTTP ${res.status}）：${hide(detail).slice(0, 200)}`, res.status >= 500 || res.status === 429);
+    }
+    return body;
+  }
+
   return {
     selectAll,
     selectIn,
+    download,
     insert: (table, rows) => request("POST", table, { body: rows, prefer: "return=representation" }),
     update: (table, query, patch) => request("PATCH", table, { query, body: patch, prefer: "return=representation" }),
     remove: (table, query) => request("DELETE", table, { query, prefer: "return=representation" }),

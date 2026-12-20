@@ -53,12 +53,15 @@ export function decodeBody(body) {
  * 在 BrowserContext 上掛唯讀保護。
  * @param {import('playwright').BrowserContext} context
  * @param {RegExp[]} allowPosts 這個工作額外允許的路徑（比對 pathname）
- * @param {{ denyRules?: Array<{ path: RegExp, body: RegExp }> }} options
+ * @param {{ denyRules?: Array<{ path: RegExp, body: RegExp }>, checks?: Array<{ path: RegExp, check: Function }> }} options
  *   denyRules：放行的請求裡，路徑符合 path、送出內容符合 body 的照樣擋下（例如報表頁擋「刪除」）
+ *   checks：放行的請求裡，路徑符合 path 的再交給 check({ method, url, body }) 判斷；
+ *     回傳字串（擋下的原因）就擋下，回傳 null 才放行。url 是 URL 物件，body 是原始送出內容（可能是 null）。
+ *     上傳簽收單用這個確認「只送到現在要上傳的那一列、那一張 PO」。
  * @returns {Promise<{ violations: string[], allowed: Map<string, string[]> }>}
  *   allowed：放行的非登入 POST（路徑 → 送出的欄位名稱）
  */
-export async function installReadOnlyGuard(context, allowPosts = [], { denyRules = [] } = {}) {
+export async function installReadOnlyGuard(context, allowPosts = [], { denyRules = [], checks = [] } = {}) {
   const rules = [...LOGIN_POST_RULES, ...allowPosts];
   const guard = { violations: [], allowed: new Map() };
   await context.route("**/*", async (route) => {
@@ -72,6 +75,18 @@ export async function installReadOnlyGuard(context, allowPosts = [], { denyRules
         if (denyRules.some((rule) => rule.path.test(pathname) && rule.body.test(body))) {
           guard.violations.push(`${method} ${stripUrl(request.url())}（送出內容像刪除／取消：${postFieldNames(request.postData()).join(", ") || "—"}）`);
           return route.abort("blockedbyclient");
+        }
+        for (const rule of checks.filter((c) => c.path.test(pathname))) {
+          let reason;
+          try {
+            reason = rule.check({ method, url: new URL(request.url()), body: request.postData() });
+          } catch (error) {
+            reason = `檢查失敗：${error.message}`;
+          }
+          if (reason) {
+            guard.violations.push(`${method} ${stripUrl(request.url())}（${reason}）`);
+            return route.abort("blockedbyclient");
+          }
         }
         const key = `${method} ${stripUrl(request.url())}`;
         const names = postFieldNames(request.postData());

@@ -95,9 +95,10 @@ export async function login(page, config, { maxAttempts = 2, readyTimeout = 30_0
  * - allowPosts：這個工作額外允許的非 GET 路徑（RegExp，比對 pathname）。其餘一律被唯讀保護擋下，
  *   記在 guard.violations。
  * - denyRules：放行的請求裡，路徑和送出內容符合的照樣擋下（[{ path, body }]，例如報表頁擋「刪除」）。
+ * - checks：放行的請求裡，路徑符合的再交給 check({ method, url, body }) 判斷，回傳原因就擋下（見 guard.mjs）。
  * - setupContext(context)：登入前呼叫，可用來掛網路監聽。
  */
-export async function openTestriteSession(config, { headless = true, setupContext, allowPosts = [], denyRules = [] } = {}) {
+export async function openTestriteSession(config, { headless = true, setupContext, allowPosts = [], denyRules = [], checks = [] } = {}) {
   const browser = await chromium.launch({
     headless,
     // 只有本機測試會設定：指向已安裝好的 Chromium
@@ -110,7 +111,7 @@ export async function openTestriteSession(config, { headless = true, setupContex
       acceptDownloads: true,
       viewport: { width: 1440, height: 900 },
     });
-    const guard = await installReadOnlyGuard(context, allowPosts, { denyRules });
+    const guard = await installReadOnlyGuard(context, allowPosts, { denyRules, checks });
     // 讓呼叫端在登入前掛上監聽（例如記錄網路請求）
     if (setupContext) await setupContext(context);
     const page = await context.newPage();

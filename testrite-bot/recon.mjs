@@ -24,6 +24,14 @@ import { PORTAL_READY_TEXT, withTestriteSession } from "./lib/session.mjs";
 import { redactText, stripUrl } from "./lib/redact.mjs";
 import { clickButton, openLegacyFrame, waitForStable } from "./lib/legacy.mjs";
 import { extractDetail, formatDetail, maskDetail } from "./lib/recon-detail.mjs";
+import {
+  DELIVERY_PO_ACTION,
+  DELIVERY_PO_QUERY_DENY,
+  DELIVERY_PO_QUERY_POST,
+  fillDeliveryPoQuery,
+  isValidDate,
+  readMainFormValues,
+} from "./lib/delivery-po.mjs";
 
 /** 對帳要用到的頁面（路徑在 #/portal/tlwhome/ 底下） */
 export const TARGET_PAGES = [
@@ -283,51 +291,8 @@ async function resolveMenuAction(page, text) {
   return hit ? actionOfHref(hit.href) : null;
 }
 
-/** --query-po：只在「廠送PO單」查一次 */
-export const DELIVERY_PO_ACTION = "DeliveryPoReport.action";
-/** 查詢只放行這個路徑（表單送回同一頁） */
-export const DELIVERY_PO_QUERY_POST = /^\/TLW\/DeliveryPoReport\.action$/;
-/** 放行的查詢裡，送出內容像列印、上傳、刪除、更新、儲存、匯入的照樣擋下 */
-export const DELIVERY_PO_QUERY_DENY = /列印|print|upload|上傳|delete|刪除|remove|update|更新|save|儲存|import|匯入/i;
-
-/** 在「廠送PO單」的查詢表單選「訂單進階查詢」、填 PO 號區間（直接設值，不觸發廠編檢查之類的事件） */
-function fillDeliveryPoQuery({ po, date }) {
-  const byId = (id) => {
-    const el = document.getElementById(id);
-    if (!el) throw new Error(`找不到欄位 #${id}`);
-    return el;
-  };
-  byId("isNewFormN").checked = true;
-  byId("startPoNo").value = po;
-  byId("endPoNo").value = po;
-  // 指定下單日期時起訖都填這一天（日期欄是唯讀的日曆欄，直接設值；查詢條件選「下單日期」）
-  if (date) {
-    const type = byId("dateType");
-    const orderDate = [...type.options].find((o) => /下單/.test(o.textContent));
-    if (!orderDate) throw new Error("找不到「下單日期」的查詢條件");
-    type.value = orderDate.value;
-    byId("startDate").value = date;
-    byId("endDate").value = date;
-  }
-}
-
-/** YYYY/MM/DD 而且是真的日期 */
-function isValidDate(text) {
-  const m = /^(\d{4})\/(\d{2})\/(\d{2})$/.exec(text);
-  if (!m) return false;
-  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
-  return d.getUTCFullYear() === Number(m[1]) && d.getUTCMonth() === Number(m[2]) - 1 && d.getUTCDate() === Number(m[3]);
-}
-
-/** mainForm 會送出的欄位值（不含按鈕、檔案；單選／勾選只取有勾的） */
-function readMainFormValues() {
-  const form = document.forms.mainForm;
-  if (!form) return [];
-  return [...form.elements]
-    .filter((el) => el.name && !["submit", "button", "reset", "image", "file"].includes(el.type))
-    .filter((el) => !["radio", "checkbox"].includes(el.type) || el.checked)
-    .map((el) => ({ name: el.name, value: String(el.value || "").trim().slice(0, 60) }));
-}
+// --query-po：只在「廠送PO單」查一次（查詢表單的填法和上傳簽收單共用，見 lib/delivery-po.mjs）
+export { DELIVERY_PO_ACTION, DELIVERY_PO_QUERY_DENY, DELIVERY_PO_QUERY_POST };
 
 /** 細節模式：選單裡和簽收單有關的連結（只列文字和路徑，不點） */
 const DETAIL_MENU_PATTERN = /附件|簽收|廠送|安運|圖片|照片/;

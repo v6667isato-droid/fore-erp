@@ -116,26 +116,29 @@ function changeRadio(){ document.getElementsByName("isNewForm")[1].checked = tru
 }
 
 /**
- * 「廠送PO單」查詢結果（照真實網站 2026/12/17 偵察到的結構）：
+ * 「廠送PO單」查詢結果（照真實網站 2026/12 偵察到的結構）：
  * 表格上方有 20 組上傳表單（frmUpload1～20，每組一個 inputfile，透明疊在每列的「瀏覽...」上），
- * 選檔只排進佇列，由 setInterval 定時呼叫 makeUploadRequest() 上傳到 fileUpload.action；
- * 每列的「上傳附件」呼叫 doPoProcess()，「更新日期」呼叫 doPoUpdateDate()。
+ * 選檔只排進佇列，由 setInterval 定時呼叫 makeUploadRequest()，用 YAHOO.util.Connect 的隱藏框架
+ * 把表單送到 fileUpload.action（回傳 XML）；完成後 uploadDone() 填檔名、setUploadFileId() 設檔案編號。
+ * 每列的「上傳附件」呼叫 doPoProcess()（同步 AJAX，成功就重新載入），「更新日期」呼叫 doPoUpdateDate()。
+ * rows 是這個模擬站自己的資料（上傳後會變）。
  */
-function deliveryPoResults(form) {
+function deliveryPoResults(form, allRows = DELIVERY_POS) {
   // 進階查詢：PO 號區間＋下單日期區間（跟真實網站一樣，日期沒涵蓋到的單查不到）
   const inDates = (r) => !form.startDate || (r.orderDate >= form.startDate && r.orderDate <= form.endDate);
-  const rows = DELIVERY_POS.filter((r) => form.isNewForm !== "N" || (r.po >= form.startPoNo && r.po <= form.endPoNo && inDates(r)));
+  const rows = allRows.filter((r) => form.isNewForm !== "N" || (r.po >= form.startPoNo && r.po <= form.endPoNo && inDates(r)));
   const slot = (i) => `<form id="frmUpload${i}" name="frmUpload${i}" method="get" enctype="multipart/form-data" style="position:absolute;opacity:0">
-<input type="file" id="inputfile${i}" name="inputfile" onchange="addRequestQueue(${i});"><input type="hidden" id="maxSize${i}" name="maxSize" value="5242880">
-<input type="hidden" id="attach_sourceName_${i}" name="attach_sourceName_${i}"><input type="hidden" id="checkImgType_${i}" name="checkImgType_${i}">
+<input type="file" id="inputfile${i}" name="inputfile" onchange="addRequestQueue(${i});"><input type="hidden" id="maxSize${i}" name="maxSize" value="1024">
+<input type="hidden" id="attach_sourceName_${i}" name="attach_sourceName_${i}"><input type="hidden" id="attach_targetName_${i}" name="attach_targetName_${i}">
+<input type="hidden" id="attach_webURI_${i}" name="attach_webURI_${i}"><input type="hidden" id="checkImgType_${i}" name="checkImgType_${i}">
 <input type="hidden" id="imgW_${i}" name="imgW_${i}"><input type="hidden" id="imgH_${i}" name="imgH_${i}"></form>`;
   const tr = (r, idx) => {
     const i = idx + 1;
     const open = r.status !== "已驗收";
     return `<tr><td><input type="checkbox" name="poNo" value="${r.po}"></td><td>0000148547</td><td>${r.store}</td><td><a href="javascript:poInfo('${r.po}','2026/08/30')">${r.po}</a></td>
 <td><table><tr><td><input type="text" id="attachDesc${i}" name="attachDesc${i}"><input type="text" id="fileLabel${i}" value="${r.file}" readonly>
-  <input type="hidden" id="attachId${i}" value="${r.file ? "88001" : ""}"><span id="ProgressStatus${i}" style="display:none"><span id="ProgressBar${i}"></span></span>
-  ${open && !r.file ? `<input type="button" value="瀏覽...">` : ""}
+  <input type="hidden" id="attachId${i}" value="${r.attachId || (r.file ? "88001" : "")}"><span id="ProgressStatus${i}" style="display:none"><span id="ProgressBar${i}"></span></span>
+  ${open && !r.file ? `<input type="button" id="fileName${i}" value="瀏覽...">` : ""}
   ${r.file && open ? `<input type="button" id="deleteButton${i}" value="刪除" onclick="doDelete(${i})">` : ""}${r.file ? `<input type="button" id="downloadButton${i}" value="下載" onclick="doDownload(${i})">` : ""}</td></tr></table></td>
 <td id="specStatus${i}">${r.status}</td>
 <td>${open ? `<input type="text" id="expShipDate${i}" value="2026/12/31">` : "2026/12/20"}</td>
@@ -144,7 +147,7 @@ function deliveryPoResults(form) {
   const uploadIfs = Array.from({ length: 20 }, (_, k) => k + 1)
     .map((k) => `${k === 1 ? "" : "  else "}if (runningSEQ == ${k}) {\n    savePrefixName = document.getElementById("attachId${k}").value;\n  }`)
     .join("\n");
-  return `<!doctype html><html><head><title>特力集團零售整合供應鏈平台</title></head><body><h3>廠送PO單</h3>
+  return `<!doctype html><html><head><title>特力集團零售整合供應鏈平台</title><script src="/TLW/js/mock-libs.js"></script></head><body><h3>廠送PO單</h3>
 ${Array.from({ length: 20 }, (_, k) => slot(k + 1)).join("\n")}
 <form id="mainForm" name="mainForm" method="post" action="DeliveryPoReport.action">
 <table class="grid" border="1"><tr><th><input type="checkbox" onclick="for(i=0;i<this.form.elements.length;i++){if(this.form.elements[i].name=='poNo'){this.form.elements[i].checked=this.checked;}}"></th>
@@ -156,15 +159,32 @@ ${rows.length ? rows.map(tr).join("\n") : `<tr><td colspan="8">查無資料</td>
 <script>
 var workList = new Array(20);
 var runningSEQ = null;
+var timeId = null;
 var sUrl = "fileUpload.action";
 var uploadCallback = {
   upload: uploadDone,
   failure: function(o) { alert("上傳失敗"); }
 };
 function uploadDone(o) {
-  document.getElementById("attachId" + runningSEQ).value = o.responseText;
-  document.getElementById("fileLabel" + runningSEQ).value = "ok";
+  var xmldoc = o.responseXML;
+  try {
+    var targetName = xmldoc.getElementsByTagName('RENAMETO')[0].firstChild.data;
+  } catch (x) {
+    alert("上傳檔案超過系統限定大小(" + document.getElementById('maxSize' + runningSEQ).value + "K)!!");
+    window.clearInterval(timeId); timeId = null; runningSEQ = null;
+    return;
+  }
+  var sourceName = xmldoc.getElementsByTagName('ORIGINNAME')[0].firstChild.data;
+  window.clearInterval(timeId); timeId = null;
+  document.getElementById("ProgressStatus" + runningSEQ).style.display = "none";
+  document.getElementById("fileLabel" + runningSEQ).value = sourceName;
+  document.getElementById("attach_sourceName_" + runningSEQ).value = sourceName;
+  document.getElementById("attach_targetName_" + runningSEQ).value = targetName;
+  setUploadFileId(runningSEQ, targetName);
   runningSEQ = null;
+}
+function setUploadFileId(seq, fileId) {
+  document.getElementById("attachId" + seq).value = fileId;
 }
 function toUpdateRequest() {
   YAHOO.util.Connect.asyncRequest('GET', 'fileUpload!progress.action?seq=' + runningSEQ, { success: function(o) {} });
@@ -181,6 +201,7 @@ function checkFileType(seq) {
   return true;
 }
 function checkWorkList() {
+  if (runningSEQ) return;
   for (var i = 0; i < workList.length; i++) {
     if (workList[i]) { runningSEQ = workList[i]; workList[i] = 0; makeUploadRequest(); return; }
   }
@@ -198,7 +219,14 @@ ${uploadIfs}
 function doPoProcess(poNo, index) {
   var attachDesc = $('#attachDesc' + index).val();
   var attachId = $('#attachId' + index).val();
-  $.ajax({ type: "POST", url: "DeliveryPoReport!doPoProcess.action", data: { 'poNo': poNo, 'attachDesc': attachDesc, 'attachId': attachId } });
+  var fileLabel = $('#fileLabel' + index).val();
+  if (fileLabel == '') { alert("上傳送貨(簽收)附件為必填!"); return false; }
+  $.ajax({ type: "POST", async: false, url: "DeliveryPoReport!doPoProcess.action", dataType: "json", data: { 'poNo': poNo, 'attachDesc': attachDesc, 'attachId': attachId },
+    success: function(data) {
+      if (data.dataObj.doPoProcessStatus == 'Y') { $('#specStatus' + index).text("待驗收"); location.reload(); }
+      else { alert("驗收狀態已變動，請重新確認!"); }
+    },
+    error: function(jqXHR, textStatus) { alert("處理失敗：" + textStatus); } });
 }
 function doPoUpdateDate(poNo, index) {
   $.ajax({ type: "POST", url: "DeliveryPoReport!doPoUpdateDate.action", data: { 'poNo': poNo, 'expShipDate': $('#expShipDate' + index).val() } });
@@ -207,6 +235,85 @@ function doDownload(seq) { document.fileUploadForm.submit(); }
 function doDelete(seq) { if (confirm('確定刪除？')) { location.href = 'DeliveryPoReport!doDelete.action?seq=' + seq; } }
 setInterval("checkWorkList()", 500);
 </script></body></html>`;
+}
+
+/**
+ * 模擬真實網站用的 YUI Connection（隱藏框架上傳檔案）和 jQuery（$('#id').val()、$.ajax）裡用到的那一小部分。
+ * 放在外部 script 檔，跟真實網站一樣。
+ */
+const MOCK_LIBS_JS = `
+var YAHOO = { util: { Connect: {
+  _form: null, _upload: false, _n: 0,
+  setForm: function (form, isUpload) { this._form = form; this._upload = !!isUpload; },
+  asyncRequest: function (method, url, callback, postData) {
+    if (this._form && this._upload) {
+      var form = this._form, name = "yuiIO" + (++this._n);
+      this._form = null;
+      var io = document.createElement("iframe");
+      io.name = name; io.id = name; io.style.display = "none";
+      document.body.appendChild(io);
+      io.onload = function () {
+        var doc = io.contentWindow.document;
+        var text = doc.documentElement ? doc.documentElement.outerHTML : "";
+        if (callback && callback.upload) callback.upload({ responseXML: doc, responseText: text });
+      };
+      form.setAttribute("action", url); form.setAttribute("method", "POST");
+      form.setAttribute("enctype", "multipart/form-data"); form.setAttribute("target", name);
+      form.submit();
+      return;
+    }
+    var xhr = new XMLHttpRequest();
+    xhr.open(method, url, true);
+    xhr.onload = function () { if (callback && callback.success) callback.success({ responseText: xhr.responseText }); };
+    xhr.send(postData || null);
+  }
+} } };
+function $(selector) {
+  var el = document.getElementById(String(selector).replace(/^#/, ""));
+  return {
+    val: function () { return el ? el.value : undefined; },
+    text: function (t) { if (el && t !== undefined) el.textContent = t; return el ? el.textContent : ""; },
+    show: function () { if (el) el.style.display = ""; },
+    hide: function () { if (el) el.style.display = "none"; }
+  };
+}
+$.ajax = function (o) {
+  var xhr = new XMLHttpRequest();
+  var body = Object.keys(o.data || {}).map(function (k) { return encodeURIComponent(k) + "=" + encodeURIComponent(o.data[k] == null ? "" : o.data[k]); }).join("&");
+  xhr.open(o.type || "GET", o.url, o.async !== false);
+  xhr.setRequestHeader("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8");
+  var done = function () {
+    if (xhr.status >= 200 && xhr.status < 300) {
+      var data = xhr.responseText;
+      if (o.dataType === "json") { try { data = JSON.parse(data); } catch (e) { if (o.error) o.error(xhr, "parsererror"); return; } }
+      if (o.success) o.success(data, "success");
+    } else if (o.error) { o.error(xhr, "error"); }
+  };
+  if (o.async !== false) xhr.onload = done;
+  xhr.send(body);
+  if (o.async === false) done();
+};
+`;
+
+/** multipart/form-data 拆成欄位（測試用，夠用就好） */
+function parseMultipart(buffer, contentType) {
+  const m = /boundary=(?:"([^"]+)"|([^;]+))/i.exec(contentType || "");
+  if (!m) return [];
+  const boundary = Buffer.from(`--${m[1] || m[2]}`);
+  const parts = [];
+  let pos = buffer.indexOf(boundary);
+  while (pos !== -1) {
+    const start = pos + boundary.length;
+    if (buffer.subarray(start, start + 2).toString() === "--") break;
+    const next = buffer.indexOf(boundary, start);
+    if (next === -1) break;
+    const part = buffer.subarray(start + 2, next - 2);
+    const sep = part.indexOf("\r\n\r\n");
+    const head = part.subarray(0, sep).toString("utf8");
+    parts.push({ name: /name="([^"]*)"/.exec(head)?.[1], filename: /filename="([^"]*)"/.exec(head)?.[1], body: part.subarray(sep + 4) });
+    pos = next;
+  }
+  return parts;
 }
 
 /** 「訂單附件查詢」：查詢表單（POST），按「查詢」才送出 */
@@ -436,6 +543,8 @@ export async function startMockSite({
   weeklyRowsData = weeklyRows(),
   printCreatesJob = true,
   queueNames = { bank: "HOLA-銀行電匯對帳單", pay: "HOLA-應付帳款對帳單", weekly: "HOLA-每週到貨率暨延誤交貨扣款明細表" },
+  // 廠送PO單：「上傳附件」一律回 N（模擬「驗收狀態已變動」）
+  processFails = false,
 }) {
   const posts = [];
   // 我的報表：一開始就有一份舊的應付帳款對帳單（測試要能分辨哪一份是這次產生的）
@@ -445,6 +554,10 @@ export async function startMockSite({
   const deleted = [];
   const printed = [];
   const deliveryQueries = [];
+  // 廠送PO單：這個模擬站自己的資料（上傳後會變），收到的檔案、「上傳附件」
+  const deliveryPos = structuredClone(DELIVERY_POS);
+  const uploads = [];
+  const processed = [];
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, "http://localhost");
     const loggedIn = /(^|;\s*)SESSION=ok/.test(req.headers.cookie || "");
@@ -452,6 +565,11 @@ export async function startMockSite({
     const html = (status, body, headers = {}) => {
       res.writeHead(status, { "Content-Type": "text/html; charset=utf-8", ...headers });
       res.end(body);
+    };
+    const readBuffer = (cb) => {
+      const chunks = [];
+      req.on("data", (c) => chunks.push(c));
+      req.on("end", () => cb(Buffer.concat(chunks)));
     };
     const readForm = (cb) => {
       let body = "";
@@ -566,7 +684,46 @@ export async function startMockSite({
         // 測試用來確認只按了「查詢」（不是「列印」）、查的是進階查詢的那一張 PO
         return readForm((form) => {
           deliveryQueries.push(form);
-          return html(200, deliveryPoResults(form));
+          return html(200, deliveryPoResults(form, deliveryPos));
+        });
+      }
+      if (url.pathname === "/TLW/js/mock-libs.js" && req.method === "GET") {
+        res.writeHead(200, { "Content-Type": "application/javascript; charset=utf-8" });
+        return res.end(MOCK_LIBS_JS);
+      }
+      if (action === "fileUpload!progress.action" && req.method === "GET") return html(200, "50");
+      if (action === "fileUpload.action" && req.method === "POST") {
+        // 收檔：存到暫存區，回傳 XML（太大就回一般網頁，頁面解析 XML 失敗會跳「超過系統限定大小」）
+        return readBuffer((body) => {
+          const file = parseMultipart(body, req.headers["content-type"]).find((p) => p.filename !== undefined);
+          const q = url.searchParams;
+          const maxKb = Number(q.get("maxSize") || 1024);
+          if (!file || file.body.length > maxKb * 1024) return html(200, "<html><body>檔案太大</body></html>");
+          const target = q.get("savePrefixName") || `17963${String(uploads.length + 1).padStart(8, "0")}.jpg`;
+          uploads.push({
+            seq: q.get("seq"),
+            attachmentType: q.get("attachmentType"),
+            savePrefixName: q.get("savePrefixName") || "",
+            name: file.filename,
+            size: file.body.length,
+            head: file.body.subarray(0, 3).toString("hex"),
+            target,
+          });
+          res.writeHead(200, { "Content-Type": "text/xml; charset=utf-8" });
+          return res.end(
+            `<?xml version="1.0" encoding="UTF-8"?><ROOT><SEQ>${q.get("seq")}</SEQ><MSG>OK</MSG><ORIGINNAME>${file.filename}</ORIGINNAME><RENAMETO>${target}</RENAMETO><FULLPATH>/data/upload/${target}</FULLPATH><WEBURI>/upload</WEBURI></ROOT>`,
+          );
+        });
+      }
+      if (action === "DeliveryPoReport!doPoProcess.action" && req.method === "POST") {
+        return readForm((form) => {
+          processed.push(form);
+          const row = deliveryPos.find((r) => r.po === form.poNo);
+          const upload = uploads.find((u) => u.target === form.attachId);
+          const ok = !processFails && row && row.status !== "已驗收" && upload;
+          if (ok) Object.assign(row, { status: "待驗收", file: upload.target, attachId: upload.target });
+          res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+          return res.end(JSON.stringify({ dataObj: { doPoProcessStatus: ok ? "Y" : "N", statusDate: "2026/12/20 10:00:00" } }));
         });
       }
       if (req.method === "GET") return html(200, legacyPage(action));
@@ -583,6 +740,9 @@ export async function startMockSite({
     printed,
     deleted,
     deliveryQueries,
+    deliveryPos,
+    uploads,
+    processed,
     close: () => new Promise((resolve) => server.close(resolve)),
   };
 }

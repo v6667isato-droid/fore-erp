@@ -1,4 +1,4 @@
-// 測試用：模擬 Supabase PostgREST（每日檢查、每月對帳用到的那幾種查詢）和 Telegram Bot API。
+// 測試用：模擬 Supabase PostgREST（每日檢查、每月對帳、簽收單上傳用到的那幾種查詢）、Storage 下載和 Telegram Bot API。
 // 資料都在記憶體裡，測試可以直接看 tables 和 telegram.messages。
 import http from "node:http";
 import { randomUUID } from "node:crypto";
@@ -43,7 +43,10 @@ function pick(row, select) {
   return Object.fromEntries(select.split(",").map((c) => [c, row[c] ?? null]));
 }
 
-export async function startMockErp({ tables = {}, key = "test-service-key", token = "123:TEST", failTables = [] } = {}) {
+/**
+ * storage：{ "bucket/路徑": Buffer }，GET /storage/v1/object/<bucket>/<路徑> 會回傳這些檔案
+ */
+export async function startMockErp({ tables = {}, storage = {}, key = "test-service-key", token = "123:TEST", failTables = [] } = {}) {
   const db = {
     channels: [],
     customers: [],
@@ -54,6 +57,7 @@ export async function startMockErp({ tables = {}, key = "test-service-key", toke
     testrite_alerts: [],
     channel_statements: [],
     channel_statement_lines: [],
+    order_delivery_receipts: [],
     ...structuredClone(tables),
   };
   const telegram = { messages: [], fail: false };
@@ -76,6 +80,17 @@ export async function startMockErp({ tables = {}, key = "test-service-key", toke
       const msg = JSON.parse(body);
       telegram.messages.push({ chat_id: String(msg.chat_id), text: msg.text });
       return send(200, { ok: true, result: { message_id: telegram.messages.length } });
+    }
+
+    // Storage（只有下載）
+    const object = url.pathname.match(/^\/storage\/v1\/object\/([^/]+)\/(.+)$/);
+    if (object && req.method === "GET") {
+      if (req.headers.apikey !== key) return send(401, { message: "Invalid API key" });
+      const file = storage[`${decodeURIComponent(object[1])}/${object[2].split("/").map(decodeURIComponent).join("/")}`];
+      requests.push({ method: "GET", table: `storage:${object[1]}`, query: object[2], auth: req.headers.authorization || null });
+      if (!file) return send(404, { statusCode: "404", error: "not_found", message: "Object not found" });
+      res.writeHead(200, { "Content-Type": "application/octet-stream" });
+      return res.end(file);
     }
 
     // PostgREST

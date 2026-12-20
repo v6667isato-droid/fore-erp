@@ -70,3 +70,17 @@ export function getTelegramConfig(env = loadEnvFile()) {
   const apiBase = process.env.TELEGRAM_API_BASE || env.TELEGRAM_API_BASE || undefined;
   return { token, chatIds, apiBase };
 }
+
+/**
+ * 簽收單上傳的總開關（預設關）。TESTRITE_UPLOAD_ENABLED=1 才會真的上傳到特力；
+ * .env 寫 TESTRITE_UPLOAD_ENABLED=0 是緊急停止：不管執行時帶什麼都不上傳。
+ * 執行時可以用環境變數暫時打開（監督上傳那次用），排程只看 .env。
+ * @returns {{ enabled: boolean, reason: string }}
+ */
+export function getUploadSwitch(env = loadEnvFile(), processEnv = process.env) {
+  const fileValue = (env.TESTRITE_UPLOAD_ENABLED ?? "").trim();
+  if (fileValue === "0") return { enabled: false, reason: ".env 的 TESTRITE_UPLOAD_ENABLED=0（緊急停止），不上傳" };
+  const value = (processEnv.TESTRITE_UPLOAD_ENABLED ?? fileValue).trim();
+  if (value === "1") return { enabled: true, reason: "" };
+  return { enabled: false, reason: "總開關沒開：要有 TESTRITE_UPLOAD_ENABLED=1 才會真的上傳到特力" };
+}

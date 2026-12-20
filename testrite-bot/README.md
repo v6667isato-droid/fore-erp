@@ -19,6 +19,10 @@
   不改特力的資料；其他頁面的列印和所有送出類按鈕照樣擋掉。
   「我的報表」的「刪除」勾選框和按鈕程式不碰；就算有請求送出內容像刪除（例如 `delIds`、`method=delete`），
   唯讀保護也會擋下並回報。
+- **唯一的寫入例外：上傳簽收單（Patrick 2026/12/20 同意開始做）：** 只有 `upload-receipts.mjs` 會寫入特力，
+  而且只在「廠送PO單」把簽收單傳到指定那張 PO 的那一列（`fileUpload.action` 存檔、`doPoProcess.action`「上傳附件」）。
+  預設是演練（不寫入）；真的上傳要加 `--upload`，而且總開關 `TESTRITE_UPLOAD_ENABLED=1`。
+  `.env` 寫 `TESTRITE_UPLOAD_ENABLED=0` 是緊急停止。「更新日期」、「刪除」、「列印」、PO 連結一律不碰。
 - **ERP 金鑰也只在主機上：** `SUPABASE_SERVICE_ROLE_KEY`（可以讀寫整個 ERP）和 `TELEGRAM_BOT_TOKEN`
   一樣只放在 fore-bot 的 `.env`，錯誤訊息和 log 都不會印出來。
 
@@ -43,6 +47,11 @@
 | `lib/weekly-rate.mjs` | 每週到貨率暨延誤交貨扣款明細表解析、扣款對 PO、特力週別換算 |
 | `lib/monthly.mjs` | 每月對帳的判斷邏輯：一筆匯款 → 對帳單＋明細、驗算、要標記收款的訂單、月結摘要 |
 | `recon.mjs` | 第 1 步：選單偵察（`npm run recon`） |
+| `lib/delivery-po.mjs` | 「廠送PO單」共用：查一張 PO（訂單進階查詢＋下單日期）、讀每列的驗收狀態和上傳欄位 |
+| `upload-receipts.mjs` | 簽收單第 4 步：ERP 簽收單上傳到特力（`npm run upload-receipts`，預設演練） |
+| `lib/receipts.mjs` | 簽收單：ERP 找要上傳的、判斷要不要傳、結果寫回 `order_delivery_receipts` |
+| `lib/receipt-image.mjs` | 簽收單圖片整理成 1000K 以內的 jpg（用 Chromium 壓縮，不另外裝套件） |
+| `lib/upload-receipt.mjs` | 在特力結果頁選檔、等特力收檔、按「上傳附件」 |
 | `lib/recon-detail.mjs` | 偵察細節（`--detail`）：表單送出網址、檔案欄位、按鈕背後的 JavaScript，用來找出哪個請求會寫入特力 |
 | `po-status.mjs` | 第 2 步：訂單狀態查詢爬蟲（`npm run po-status`） |
 | `daily-check.mjs` | 第 4 步：每日異常檢查（`npm run daily-check`） |
@@ -101,6 +110,9 @@ cd ~/fore-erp && git pull && cd testrite-bot && npm ci
 | `npm run recon -- --pages 廠送PO單查詢 --detail` | 不知道網址時寫選單上的名稱，登入後從選單找出對應的頁面 |
 | `npm run recon -- --pages DeliveryPoReport.action --detail --query-po 1053334890` | 「廠送PO單」用「訂單進階查詢」查**一張指定的 PO**，按一次「查詢」，列出結果頁的上傳欄位和背後的程式。防護只多放行這一個查詢（送出內容帶「列印／上傳／刪除／更新」等字樣一律擋下），結果頁的按鈕、PO 連結都不按（Patrick 2026/12/16 同意） |
 | `npm run recon -- --pages DeliveryPoReport.action --detail --query-po 1053334965 --query-date 2026/10/08` | 同上，但查詢預設只查最近兩個月下的單；較早的單加上 `--query-date` 指定下單日期（起訖都填這一天） |
+| `npm run upload-receipts` | 簽收單上傳**演練**：讀 ERP 要上傳的簽收單、下載並整理成 jpg、在特力查那張 PO 的那一列、判斷要不要傳。不選檔、不按「上傳附件」，不寫 ERP、不推 Telegram |
+| `npm run upload-receipts -- --po 1053334890` | 只演練這張 PO（不管 ERP 記錄的狀態） |
+| `TESTRITE_UPLOAD_ENABLED=1 npm run upload-receipts -- --upload --po 1053334890 --replace` | **真的上傳**這一張（`--replace`：特力上已有簽收單也重傳取代）。結果寫回 ERP、推 Telegram |
 | `npm run po-status` | 查下單日期 12 個月內、所有狀態的訂單（未取消＋已取消）。畫面只印筆數、各狀態筆數、欄位對應；含金額的完整資料存成 `output/po-status-*.json`（權限 600） |
 | `npm run po-status -- --po 1105712675,1053334924` | 另外列出這幾張 PO 的狀態和發票號（不含金額） |
 | `npm run po-status -- --months 6` | 改查 6 個月（1～24） |
@@ -266,12 +278,38 @@ bash deploy/install-schedule.sh --test-notify
 | `sudo systemctl disable --now testrite-daily.timer` | 暫停每日檢查排程（恢復：`enable --now`） |
 | `bash deploy/install-schedule.sh --uninstall` | 移除排程 |
 
+## 簽收單上傳到特力（簽收單第 4 步）
+
+ERP 訂單上傳的簽收單（`order_delivery_receipts`），由 fore-bot 傳到特力「廠送PO單」。
+只處理 Hola 通路、通路訂貨單號是 10 碼 PO、訂單沒刪除的；每張訂單取最新一份簽收單。
+
+每一張的流程：
+1. 從 ERP 下載簽收單。jpg 而且 1000K 以內就用原檔；太大或是 png／webp 就壓成 jpg（長邊最多 2000px）。
+   HEIC、PDF 沒辦法轉，記「失敗」請人改傳 jpg。檔名一律用 `PO號.jpg`。
+2. 在特力用「訂單進階查詢」查這張 PO（下單日期預設往回 12 個月），結果要剛好一列。
+3. 判斷：
+   | 特力那一列 | 做什麼 | ERP 記錄 |
+   |---|---|---|
+   | 還沒有簽收單（例如待出貨） | 上傳 | 成功「已上傳」＋上傳時間；失敗「失敗」 |
+   | 已經有簽收單 | 不重傳（`--po` 加 `--replace` 才重傳取代） | 「已上傳」，不記上傳時間，原因寫在 `testrite_last_error` |
+   | 已驗收 | 不用傳 | 同上 |
+   | 退件、取消、沒有上傳按鈕 | 不傳，要人工確認 | 「失敗」 |
+   | 查不到（店內訂貨單、或下單超過查詢區間） | 不傳 | 「失敗」 |
+4. 上傳：選檔 → 等頁面顯示特力收到的檔名 → 按這列的「上傳附件」→ 特力回應 `doPoProcessStatus=Y` →
+   重新查一次，確認變「待驗收」、有簽收單。過程中跳出任何對話框都算失敗（一律按取消）。
+5. 結果寫回 ERP，有處理任何一張就推 Telegram。
+
+「失敗」的會再試，最多 3 次（`testrite_attempts`），之後要人工看。正式上傳時只要有一張上傳失敗，
+這次後面的就先不處理。唯讀保護在上傳時只放行那兩個請求，而且檢查只送到現在處理的那一列、那張 PO；
+沒在上傳時送出任何檔案都會被擋下（結束碼 2）。
+
+上線順序：演練 → 監督上傳一次（1053334890，先在特力按「下載」備份原本的簽收單）→ 確認沒問題才排程。
+
 ## 之後要做（8 個步驟完成後）
 
 **簽收單：存在 ERP，並自動上傳到特力**（Patrick 2026/12/12 決定）
 - ERP 訂單可以上傳簽收單（照片或 PDF），檔案存在 ERP（Supabase Storage，不公開）。
 - 現在用的是店家簽的簽收單；之後會有我們自己的簽收單格式，ERP 要能產生可列印的簽收單
   （訂單編號、特力 PO、店別、品項、數量、簽收欄）。
-- fore-bot 自動把簽收單上傳到特力。**這會是第一個寫入特力的動作**：要先偵察特力的上傳頁面，
-  唯讀保護只對「上傳簽收單」這一個請求開例外，每次上傳都記錄在 ERP 並推 Telegram。
+- fore-bot 自動把簽收單上傳到特力：程式已完成（見「簽收單上傳到特力」），監督上傳一次沒問題後再排程。
 - 每日檢查的「已出貨未驗收」可以順便提示「ERP 已有簽收單」，方便請店家補驗收或申請不扣款。
