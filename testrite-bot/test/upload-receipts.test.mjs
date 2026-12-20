@@ -20,7 +20,7 @@ import { getUploadSwitch } from "../lib/env.mjs";
 import { MAX_ATTEMPTS, decideAction, isPending, loadReceiptCandidates, recordOutcome } from "../lib/receipts.mjs";
 import { sniffImageType } from "../lib/receipt-image.mjs";
 import { parseUploadResponse } from "../lib/upload-receipt.mjs";
-import { formatReport, formatTelegram, parseOptions, runUploadReceipts, uploadChecks } from "../upload-receipts.mjs";
+import { formatReport, formatTelegram, parseOptions, runUploadReceipts, searchWindows, uploadChecks } from "../upload-receipts.mjs";
 
 const BOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const USER = "TLW000000";
@@ -141,6 +141,19 @@ test("parseOptions：PO、--max、--months、--order-date、--replace 的檢查"
   assert.throws(() => parseOptions({ po: "1053334890", "order-date": "2026/13/01" }), /YYYY\/MM\/DD/);
   assert.throws(() => parseOptions({ replace: true }), /--replace 只能搭配 --po/);
   assert.equal(parseOptions({ po: "1053334890", replace: true, upload: true }).replace, true);
+});
+
+test("searchWindows：從今天往回每 2 個月一段，最早那段截到 months 個月前；指定下單日期只查那一天", () => {
+  assert.deepEqual(searchWindows(TODAY, 12), [
+    { startDate: "2026/10/20", endDate: "2026/12/20" },
+    { startDate: "2026/08/19", endDate: "2026/10/19" },
+    { startDate: "2026/06/18", endDate: "2026/08/18" },
+    { startDate: "2026/04/17", endDate: "2026/06/17" },
+    { startDate: "2026/02/16", endDate: "2026/04/16" },
+    { startDate: "2025/12/20", endDate: "2026/02/15" },
+  ]);
+  assert.deepEqual(searchWindows(TODAY, 1), [{ startDate: "2026/11/20", endDate: "2026/12/20" }]);
+  assert.deepEqual(searchWindows(TODAY, 12, "2026/10/08"), [{ startDate: "2026/10/08", endDate: "2026/10/08" }]);
 });
 
 test("decideAction：待出貨沒檔要傳、已有檔不重傳（--replace 才傳）、已驗收不用傳、退件和沒按鈕要人工", () => {
@@ -288,11 +301,14 @@ test("演練：查特力、判斷要不要傳，不選檔、不按上傳、不�
   const { report, out, site, db } = await runAgainstMocks(SCENARIO, { max: "10" });
   assert.match(out, /特力簽收單上傳（演練：不寫入特力、不寫 ERP、不推 Telegram）/);
   assert.match(out, /ERP 要上傳的簽收單：4 張/);
-  assert.match(out, /特力查詢的下單日期：2025\/12\/20 ～ 2026\/12\/20/);
-  assert.match(out, /▸ 1053334890（ORD-20261201-0001）\n.*\n {2}圖片：jpg 200K，不用壓縮\n {2}特力：第 1 列，驗收狀態「待出貨」，特力上還沒有簽收單\n {2}判斷：特力驗收狀態「待出貨」，還沒有簽收單\n {2}演練：第 1 列的上傳欄位和「上傳附件」按鈕都找到了；沒有選檔、沒有按「上傳附件」\n {2}結果：🧪 演練：真的上傳時會傳這張/);
+  assert.match(out, /特力查詢的下單日期：2025\/12\/20 ～ 2026\/12\/20（每 2 個月查一次，最多 6 次，找到就停）/);
+  assert.match(out, /▸ 1053334890（ORD-20261201-0001）\n.*\n {2}圖片：jpg 200K，不用壓縮\n {2}特力查詢：下單日期 2026\/10\/20 ～ 2026\/12\/20 找到（第 1／6 段）\n {2}特力：第 1 列，驗收狀態「待出貨」，特力上還沒有簽收單\n {2}判斷：特力驗收狀態「待出貨」，還沒有簽收單\n {2}演練：第 1 列的上傳欄位和「上傳附件」按鈕都找到了；沒有選檔、沒有按「上傳附件」\n {2}結果：🧪 演練：真的上傳時會傳這張/);
   assert.match(out, /▸ 1053334909[\s\S]*?結果：☑️ 特力上已經有簽收單（驗收狀態「待驗收」），沒有重傳/);
-  assert.match(out, /▸ 1053334924[\s\S]*?結果：☑️ 特力已驗收，不用上傳/);
-  assert.match(out, /▸ 1053330000[\s\S]*?結果：❌ 失敗：特力「廠送PO單」查不到這張 PO（下單日期 2025\/12\/20 ～ 2026\/12\/20）.*頁面提示：查無資料/);
+  // 下單日期 2026/10/08：第 2 段才找到（一次查 12 個月的話特力會回空的）
+  assert.match(out, /▸ 1053334924[\s\S]*?特力查詢：下單日期 2026\/08\/19 ～ 2026\/10\/19 找到（第 2／6 段）[\s\S]*?結果：☑️ 特力已驗收，不用上傳/);
+  assert.match(out, /▸ 1053330000[\s\S]*?結果：❌ 失敗：特力「廠送PO單」查不到這張 PO（下單日期 2025\/12\/20 ～ 2026\/12\/20，每 2 個月查一次，共 6 次）.*頁面提示：查無資料/);
+  // 每段都在 2 個月內
+  for (const q of site.deliveryQueries) assert.ok(q.startDate >= "2025/12/20" && q.endDate <= "2026/12/20");
   // 正式上傳前核對用：上傳限制和 setUploadFileId 原始碼
   assert.match(out, /上傳大小限制欄位 maxSize：1024（單位 KB/);
   assert.match(out, /setUploadFileId\(\)（上傳完成後設定這列的檔案編號.*\n {2}\| function setUploadFileId\(seq, fileId\) \{\n {2}\| +document\.getElementById\("attachId" \+ seq\)\.value = fileId;/);

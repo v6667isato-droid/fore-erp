@@ -123,10 +123,13 @@ function changeRadio(){ document.getElementsByName("isNewForm")[1].checked = tru
  * 每列的「上傳附件」呼叫 doPoProcess()（同步 AJAX，成功就重新載入），「更新日期」呼叫 doPoUpdateDate()。
  * rows 是這個模擬站自己的資料（上傳後會變）。
  */
-function deliveryPoResults(form, allRows = DELIVERY_POS) {
+function deliveryPoResults(form, allRows = DELIVERY_POS, { maxRangeDays = null } = {}) {
   // 進階查詢：PO 號區間＋下單日期區間（跟真實網站一樣，日期沒涵蓋到的單查不到）
   const inDates = (r) => !form.startDate || (r.orderDate >= form.startDate && r.orderDate <= form.endDate);
-  const rows = allRows.filter((r) => form.isNewForm !== "N" || (r.po >= form.startPoNo && r.po <= form.endPoNo && inDates(r)));
+  // 真實網站一次查 12 個月會回空的表格（沒有「查無資料」，也沒有訊息）
+  const day = (t) => Date.UTC(...String(t).split("/").map((x, i) => Number(x) - (i === 1 ? 1 : 0)));
+  const tooLong = maxRangeDays !== null && form.isNewForm === "N" && form.startDate && (day(form.endDate) - day(form.startDate)) / 86_400_000 > maxRangeDays;
+  const rows = tooLong ? [] : allRows.filter((r) => form.isNewForm !== "N" || (r.po >= form.startPoNo && r.po <= form.endPoNo && inDates(r)));
   const slot = (i) => `<form id="frmUpload${i}" name="frmUpload${i}" method="get" enctype="multipart/form-data" style="position:absolute;opacity:0">
 <input type="file" id="inputfile${i}" name="inputfile" onchange="addRequestQueue(${i});"><input type="hidden" id="maxSize${i}" name="maxSize" value="1024">
 <input type="hidden" id="attach_sourceName_${i}" name="attach_sourceName_${i}"><input type="hidden" id="attach_targetName_${i}" name="attach_targetName_${i}">
@@ -152,7 +155,7 @@ ${Array.from({ length: 20 }, (_, k) => slot(k + 1)).join("\n")}
 <form id="mainForm" name="mainForm" method="post" action="DeliveryPoReport.action">
 <table class="grid" border="1"><tr><th><input type="checkbox" onclick="for(i=0;i<this.form.elements.length;i++){if(this.form.elements[i].name=='poNo'){this.form.elements[i].checked=this.checked;}}"></th>
 <th>廠商編號</th><th>訂貨店別</th><th>訂單編號</th><th>上傳送貨(簽收)附件及說明</th><th>驗收狀態</th><th>*預計送貨日</th><th></th></tr>
-${rows.length ? rows.map(tr).join("\n") : `<tr><td colspan="8">查無資料</td></tr>`}
+${rows.length ? rows.map(tr).join("\n") : tooLong ? "" : `<tr><td colspan="8">查無資料</td></tr>`}
 </table>
 <input type="submit" name="method:print" value="列印"><input type="submit" name="method:back" value="回上頁">
 </form>
@@ -545,6 +548,8 @@ export async function startMockSite({
   queueNames = { bank: "HOLA-銀行電匯對帳單", pay: "HOLA-應付帳款對帳單", weekly: "HOLA-每週到貨率暨延誤交貨扣款明細表" },
   // 廠送PO單：「上傳附件」一律回 N（模擬「驗收狀態已變動」）
   processFails = false,
+  // 廠送PO單：下單日期區間超過幾天就回空的（真實網站 2 個月可以、12 個月回空的）
+  deliveryMaxRangeDays = 62,
 }) {
   const posts = [];
   // 我的報表：一開始就有一份舊的應付帳款對帳單（測試要能分辨哪一份是這次產生的）
@@ -684,7 +689,7 @@ export async function startMockSite({
         // 測試用來確認只按了「查詢」（不是「列印」）、查的是進階查詢的那一張 PO
         return readForm((form) => {
           deliveryQueries.push(form);
-          return html(200, deliveryPoResults(form, deliveryPos));
+          return html(200, deliveryPoResults(form, deliveryPos, { maxRangeDays: deliveryMaxRangeDays }));
         });
       }
       if (url.pathname === "/TLW/js/mock-libs.js" && req.method === "GET") {

@@ -18,13 +18,13 @@
 //   TESTRITE_UPLOAD_ENABLED=1 npm run upload-receipts -- --upload --po 1053334890 --replace   真的上傳這張
 // 其他選項：
 //   --max N                   這次最多處理幾張（預設 5）
-//   --months N                特力查詢的下單日期往回幾個月（預設 12，最多 24）
+//   --months N                特力查詢的下單日期往回幾個月（預設 12，最多 24；每 2 個月查一次，找到就停）
 //   --order-date YYYY/MM/DD   指定下單日期（只查這一天；要搭配 --po）
 import { parseArgs } from "node:util";
 import { pathToFileURL } from "node:url";
 import { getErpConfig, getTelegramConfig, getTestriteConfig, getUploadSwitch, loadEnvFile } from "./lib/env.mjs";
 import { withTestriteSession } from "./lib/session.mjs";
-import { addMonths, taipeiToday } from "./lib/legacy.mjs";
+import { addDays, addMonths, compareDates, taipeiToday } from "./lib/legacy.mjs";
 import { redactText } from "./lib/redact.mjs";
 import { createErpClient } from "./lib/erp.mjs";
 import { createTelegram } from "./lib/telegram.mjs";
@@ -62,6 +62,27 @@ export function parseOptions(values) {
   const replace = Boolean(values.replace);
   if (replace && !po) throw new Error("--replace 只能搭配 --po（一次只重傳一張）");
   return { po, max, months, orderDate, replace, upload: Boolean(values.upload) };
+}
+
+/** 「廠送PO單」一次查幾個月：查詢頁預設就是 2 個月，一次查 12 個月特力會回空的（2026/12/20 fore-bot 演練） */
+export const WINDOW_MONTHS = 2;
+
+/**
+ * 要查的下單日期區間：指定 orderDate 就只查那一天；不然從今天往回，每 WINDOW_MONTHS 個月一段，
+ * 最多往回 months 個月（新的先查，大部分簽收單都是最近的單）。回傳 [{ startDate, endDate }]（YYYY/MM/DD）
+ */
+export function searchWindows(today, months, orderDate = "") {
+  if (orderDate) return [{ startDate: orderDate, endDate: orderDate }];
+  const earliest = addMonths(today, -months);
+  const windows = [];
+  let end = today;
+  while (compareDates(end, earliest) >= 0) {
+    let start = addMonths(end, -WINDOW_MONTHS);
+    if (compareDates(start, earliest) < 0) start = earliest;
+    windows.push({ startDate: slashDate(start), endDate: slashDate(end) });
+    end = addDays(start, -1);
+  }
+  return windows;
 }
 
 /** 唯讀保護的額外檢查：上傳只准送到現在處理的那一列、那張 PO（target 是 () => { po, index } | null） */
@@ -119,9 +140,8 @@ function inlineScripts() {
  */
 export async function runUploadReceipts({ config, erp, options, today = taipeiToday(), log = progress }) {
   const { user } = config;
-  const range = options.orderDate
-    ? { startDate: options.orderDate, endDate: options.orderDate }
-    : { startDate: slashDate(addMonths(today, -options.months)), endDate: slashDate(today) };
+  const windows = searchWindows(today, options.months, options.orderDate);
+  const range = { startDate: windows.at(-1).startDate, endDate: windows[0].endDate, count: windows.length };
   const report = { options, range, total: 0, items: [], violations: [], allowed: new Map(), notes: [], scriptCheck: null, stopped: "" };
 
   log("讀 ERP 要上傳的簽收單");
@@ -190,15 +210,30 @@ export async function runUploadReceipts({ config, erp, options, today = taipeiTo
           item.file = await prepareReceiptImage(context, { buffer: item.original, po: item.po });
           line(`圖片：${item.file.note}`);
 
-          log(`${item.po}：在特力「廠送PO單」查詢（下單日期 ${range.startDate} ～ ${range.endDate}）`);
-          const query = await queryDeliveryPo(page, config, { po: item.po, ...range });
-          const rows = query.rows.filter((r) => r.po === item.po);
-          if (!rows.length) {
-            const hint = query.notices.length ? `；頁面提示：${query.notices.map((n) => redactText(n, { user })).join("、")}` : "";
+          // 從最近的下單日期往回一段一段查，找到就停
+          let query = null;
+          let rows = [];
+          let found = null;
+          const notices = new Set();
+          for (const [n, window] of windows.entries()) {
+            log(`${item.po}：在特力「廠送PO單」查詢（下單日期 ${window.startDate} ～ ${window.endDate}，第 ${n + 1}／${windows.length} 段）`);
+            query = await queryDeliveryPo(page, config, { po: item.po, ...window });
+            for (const notice of query.notices) notices.add(redactText(notice, { user }));
+            rows = query.rows.filter((r) => r.po === item.po);
+            if (rows.length) {
+              found = { ...window, tries: n + 1 };
+              break;
+            }
+          }
+          if (!found) {
+            const hint = notices.size ? `；頁面提示：${[...notices].join("、")}` : "";
+            const how = windows.length > 1 ? `，每 ${WINDOW_MONTHS} 個月查一次，共 ${windows.length} 次` : "";
             throw new Error(
-              `特力「廠送PO單」查不到這張 PO（下單日期 ${range.startDate} ～ ${range.endDate}）：可能是店內訂貨單（不用上傳），或下單日期不在這個區間${hint}`,
+              `特力「廠送PO單」查不到這張 PO（下單日期 ${range.startDate} ～ ${range.endDate}${how}）：可能是店內訂貨單（不用上傳），或下單日期不在這個區間${hint}`,
             );
           }
+          item.window = found;
+          line(`特力查詢：下單日期 ${found.startDate} ～ ${found.endDate} 找到${windows.length > 1 ? `（第 ${found.tries}／${windows.length} 段）` : ""}`);
           if (rows.length > 1) throw new Error(`特力查到 ${rows.length} 列同一張 PO，不知道要傳哪一列`);
           const row = rows[0];
           line(`特力：第 ${row.index} 列，驗收狀態「${redactText(row.status, { user }) || "（空白）"}」，${row.hasFile ? "特力上已經有簽收單" : "特力上還沒有簽收單"}`);
@@ -240,7 +275,7 @@ export async function runUploadReceipts({ config, erp, options, today = taipeiTo
             let after = null;
             let checkError = "";
             try {
-              const check = await queryDeliveryPo(page, config, { po: item.po, ...range });
+              const check = await queryDeliveryPo(page, config, { po: item.po, startDate: item.window.startDate, endDate: item.window.endDate });
               after = check.rows.find((r) => r.po === item.po) || null;
             } catch (error) {
               checkError = redactText(String(error.message).split("\n")[0], { user });
@@ -299,7 +334,9 @@ export function formatReport(report, { now = new Date() } = {}) {
     out.push(options.po ? `ERP 找不到 PO ${options.po} 的簽收單（要是 Hola 的訂單、通路訂貨單號填這張 PO、有上傳簽收單）` : "ERP 沒有要上傳的簽收單");
   } else {
     out.push(`ERP 要上傳的簽收單：${report.total} 張${report.total > report.items.length ? `，這次處理前 ${report.items.length} 張（--max）` : ""}`);
-    out.push(`特力查詢的下單日期：${range.startDate} ～ ${range.endDate}`);
+    out.push(
+      `特力查詢的下單日期：${range.startDate} ～ ${range.endDate}${range.count > 1 ? `（每 ${WINDOW_MONTHS} 個月查一次，最多 ${range.count} 次，找到就停）` : ""}`,
+    );
   }
   out.push("");
   for (const item of report.items) {
