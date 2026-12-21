@@ -15,6 +15,11 @@
 //           Patrick 2026/12/16 同意；唯讀保護只放行這一頁的查詢，送出內容像列印、上傳、刪除、更新的照樣擋下。
 //       npm run recon -- --pages DeliveryPoReport.action --detail --query-po 1053334965 --query-date 2026/10/08
 //           查詢預設只查最近兩個月下的單；較早的單要指定下單日期（起訖都填這一天）。
+//       npm run recon -- --pages PoReport.action,DeliveryPoReport.action --detail \
+//           --query PoReport.action:1105707574:2026/10/24 --query DeliveryPoReport.action:1053334890:2026/08/30
+//           特力訂單 PDF 第 1 步：「訂貨單」和「廠送PO單」各查一張已經開過的 PO（下單日期前後 15 天），
+//           只按「查詢」，讀那一列的下單日期、列印時間、瀏覽狀態和「訂單編號」連結背後的程式。
+//           連結不點（打開 PDF 可能把單標成已開啟）。Patrick 2026/12/21 同意。
 import fs from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
@@ -28,10 +33,10 @@ import {
   DELIVERY_PO_ACTION,
   DELIVERY_PO_QUERY_DENY,
   DELIVERY_PO_QUERY_POST,
-  fillDeliveryPoQuery,
   isValidDate,
   readMainFormValues,
 } from "./lib/delivery-po.mjs";
+import { PO_REPORT_ACTION, QUERY_PAGES, fillQuery, parseQuerySpec, queryWindow, readPoRowFlags } from "./lib/order-pdf.mjs";
 
 /** 對帳要用到的頁面（路徑在 #/portal/tlwhome/ 底下） */
 export const TARGET_PAGES = [
@@ -48,6 +53,8 @@ export const EXTRA_PAGES = [
   { name: "訂貨單資料下載", action: "PoEdi.action" },
   { name: "訂單逾期報表", action: "PoPastReport.action" },
   { name: "訂單報表", action: "PoDetailReport.action" },
+  // 特力訂單 PDF（第 1 步偵察，搭配 --detail --query）
+  { name: "訂貨單", action: PO_REPORT_ACTION },
   { name: "扣款多退少補明細表", action: "DeductDiffReport.action" },
   // 簽收單（第 3 步偵察，搭配 --detail）
   { name: "廠送PO單送貨(簽收)附件匯入", action: "DeliveryPoReportAttachImport.action" },
@@ -302,14 +309,25 @@ const DETAIL_MENU_PATTERN = /附件|簽收|廠送|安運|圖片|照片/;
  * detail：另外列出表單送出網址、檔案欄位、按鈕背後的 JavaScript（一樣不按按鈕）。
  * queryPo：「廠送PO單」用「訂單進階查詢」查這一張 PO，只按一次「查詢」，再讀結果頁。
  * queryDate：那張 PO 的下單日期（YYYY/MM/DD）；查詢預設只查最近兩個月，較早的單要指定。
- * @param {{ pages?: {name: string, action: string}[], detail?: boolean, queryPo?: string, queryDate?: string }} options
+ * queries：--query 的值（「頁面:PO[:下單日期]」），每頁各查一張 PO（下單日期前後 15 天），
+ *          另外讀那一列的下單日期、列印時間、瀏覽狀態和「訂單編號」連結（不點）。
+ * @param {{ pages?: {name: string, action: string}[], detail?: boolean, queryPo?: string, queryDate?: string, queries?: string[] }} options
  */
-export async function runRecon(config, { pages, detail = false, queryPo = "", queryDate = "" } = {}) {
+export async function runRecon(config, { pages, detail = false, queryPo = "", queryDate = "", queries: querySpecs = [] } = {}) {
   if (queryPo && !/^\d{10}$/.test(queryPo)) throw new Error("--query-po 要是 10 碼 PO 號");
   if (queryDate && !queryPo) throw new Error("--query-date 要搭配 --query-po");
   if (queryDate && !isValidDate(queryDate)) throw new Error("--query-date 要是 YYYY/MM/DD 格式的日期，例如 2026/10/08");
   if (queryPo && !pages?.some((p) => p.action === DELIVERY_PO_ACTION)) {
     throw new Error(`--query-po 只能搭配 --pages ${DELIVERY_PO_ACTION}`);
+  }
+  // 每頁最多查一次：{ action, po, startDate, endDate, flags }（flags：讀那一列的瀏覽狀態等欄位）
+  const queries = [];
+  if (queryPo) queries.push({ action: DELIVERY_PO_ACTION, po: queryPo, startDate: queryDate, endDate: queryDate, flags: false });
+  for (const spec of querySpecs) {
+    const q = parseQuerySpec(spec);
+    if (!pages?.some((p) => p.action === q.action)) throw new Error(`--query 查 ${q.action} 時，--pages 也要有 ${q.action}`);
+    if (queries.some((x) => x.action === q.action)) throw new Error(`${q.action} 只能查一次（--query 或 --query-po 只能給一個）`);
+    queries.push({ action: q.action, po: q.po, ...(q.date ? queryWindow(q.date) : { startDate: "", endDate: "" }), flags: true });
   }
   const { user } = config;
   const targets = pages?.length ? pages : TARGET_PAGES;
@@ -386,16 +404,18 @@ export async function runRecon(config, { pages, detail = false, queryPo = "", qu
         await describeFrames(page, out, user, { detail, requests: [...pageRequests] });
         out.push("");
 
-        if (queryPo && target.action === DELIVERY_PO_ACTION) {
-          out.push("== 「廠送PO單」查一次：訂單進階查詢，指定的 PO（只按「查詢」，結果頁的按鈕都不按）==");
-          const frame = page.frames().find((f) => /\/TLW\/DeliveryPoReport[.!]/.test(f.url()));
+        const query = queries.find((q) => q.action === target.action);
+        if (query) {
+          const { name, frame: frameRe } = QUERY_PAGES[query.action];
+          out.push(`== 「${name}」查一次：訂單進階查詢，指定的 PO（只按「查詢」，結果頁的按鈕都不按）==`);
+          const frame = page.frames().find((f) => frameRe.test(f.url()));
           if (!frame) {
-            out.push("⚠️ 找不到「廠送PO單」的框架，沒有查詢");
+            out.push(`⚠️ 找不到「${name}」的框架，沒有查詢`);
             out.push("");
             continue;
           }
           try {
-            await frame.evaluate(fillDeliveryPoQuery, { po: queryPo, date: queryDate });
+            await fillQuery(frame, query.action, query);
             // 送出前的查詢條件（PO 號、廠編之類 8 位以上的數字會遮掉）：查不到資料時用來對照畫面上的手動查詢
             const values = await frame.evaluate(readMainFormValues);
             out.push(`送出前的查詢條件：${values.map((v) => `${v.name} = ${v.value ? maskDetail(v.value, { user }) : "（空白）"}`).join("、")}`);
@@ -409,14 +429,19 @@ export async function runRecon(config, { pages, detail = false, queryPo = "", qu
           await waitForStable(page);
           out.push(`網址：${stripUrl(page.url())}`);
           await describeFrames(page, out, user, { detail, requests: [...pageRequests] });
+          if (query.flags) {
+            const result = page.frames().find((f) => frameRe.test(f.url()));
+            const row = result ? await result.evaluate(readPoRowFlags, query.po).catch(() => null) : null;
+            out.push(...formatRowFlags(row, { user }));
+          }
           out.push("");
         }
       }
     },
     {
-      // --query-po：只放行「廠送PO單」那一次查詢
-      allowPosts: queryPo ? [DELIVERY_PO_QUERY_POST] : [],
-      denyRules: queryPo ? [{ path: DELIVERY_PO_QUERY_POST, body: DELIVERY_PO_QUERY_DENY }] : [],
+      // --query-po／--query：只放行查詢的那幾頁的「查詢」（送出內容像列印、上傳、刪除、更新的照樣擋下）
+      allowPosts: queries.map((q) => QUERY_PAGES[q.action].post),
+      denyRules: queries.map((q) => ({ path: QUERY_PAGES[q.action].post, body: QUERY_PAGES[q.action].deny })),
       setupContext: async (context) => {
         context.on("request", (request) => {
           if (request.method() !== "GET") nonGet.add(`${request.method()} ${stripUrl(request.url())}`);
@@ -444,6 +469,26 @@ export async function runRecon(config, { pages, detail = false, queryPo = "", qu
   else out.push("（沒有）");
 
   return out.join("\n");
+}
+
+/**
+ * 查詢結果裡那張 PO 的那一列（--query）：下單日期、列印時間、瀏覽狀態，和「訂單編號」連結背後的程式。
+ * 第 2 步要點開一張已經開過的單，比對點開前後這幾欄有沒有變，所以這裡先記下來。
+ */
+export function formatRowFlags(row, { user } = {}) {
+  const out = ["  這張 PO 在結果頁的那一列（只讀下面幾欄，連結沒有點）："];
+  if (!row || !row.found) {
+    out.push("    ⚠️ 結果頁找不到這張 PO（下單日期可能不在查詢區間，或特力查不到）");
+    return out;
+  }
+  if (!row.hasHeader) out.push("    ⚠️ 找不到表頭，讀不到這一列的欄位");
+  if (row.cells.length) out.push(`    ${row.cells.map((c) => `${c.label}：${redactText(c.value, { user }) || "（空白）"}`).join("、")}`);
+  else if (row.hasHeader) out.push("    （表頭裡沒有下單日期、列印時間、瀏覽狀態這幾欄）");
+  const link = [row.click && `點擊：${maskDetail(row.click, { user })}`, row.href && `網址：${maskDetail(stripUrl(row.href), { user })}`, row.target && `target=${maskDetail(row.target, { user })}`].filter(Boolean);
+  out.push(`    「訂單編號」連結：${link.length ? link.join("；") : "（不是連結，或連結沒有程式）"}`);
+  const viewed = row.cells.find((c) => c.label === "瀏覽狀態");
+  if (viewed && !/^(Y|是|已)/i.test(viewed.value)) out.push("    ⚠️ 這張單的瀏覽狀態不是 Y（可能還沒開過），第 2 步不要拿它測試");
+  return out;
 }
 
 /** 「財務管理」選單和入口網站所有選單連結 */
@@ -503,6 +548,7 @@ async function main() {
       detail: { type: "boolean", default: false },
       "query-po": { type: "string", default: "" },
       "query-date": { type: "string", default: "" },
+      query: { type: "string", multiple: true, default: [] },
     },
   });
   const pages = values.pages
@@ -515,7 +561,13 @@ async function main() {
         : KNOWN_PAGES.find((p) => p.name === entry) || { name: entry, action: "" },
     );
   const config = getTestriteConfig();
-  const report = await runRecon(config, { pages, detail: values.detail, queryPo: values["query-po"].trim(), queryDate: values["query-date"].trim() });
+  const report = await runRecon(config, {
+    pages,
+    detail: values.detail,
+    queryPo: values["query-po"].trim(),
+    queryDate: values["query-date"].trim(),
+    queries: values.query,
+  });
   const dir = process.env.TESTRITE_OUTPUT_DIR || path.join(BOT_DIR, "output");
   fs.mkdirSync(dir, { recursive: true });
   const stamp = new Date().toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15);

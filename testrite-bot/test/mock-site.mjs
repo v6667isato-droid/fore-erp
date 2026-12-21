@@ -23,6 +23,7 @@ const LEGACY_PAGES = {
   "DeliveryPoReportAttachImport.action": { title: "廠送PO單送貨(簽收)附件匯入", dynamic: true },
   "PoAttachmentQuery.action": { title: "訂單附件查詢", dynamic: true },
   "DeliveryPoReport.action": { title: "廠送PO單", dynamic: true },
+  "PoReport.action": { title: "訂貨單", dynamic: true },
   "DeliveryPoQuery.action": {
     title: "廠送PO單查詢",
     form: `<form id="qf" method="post" action="DeliveryPoQuery.action"><input type="text" name="poNo"><input type="button" value="查詢" onclick="document.getElementById('qf').submit()"></form>`,
@@ -89,11 +90,62 @@ var AttachApi = {
 
 /** 廠送PO單的測試資料（真實網站 2026/12/16 截圖的樣子） */
 const DELIVERY_POS = [
-  { po: "1053334890", store: "1B03 HOLA 台北內湖店", status: "待出貨", file: "", orderDate: "2026/12/01" },
-  { po: "1053334909", store: "1B08 HOLA 高雄左營店", status: "待驗收", file: "1053334909.jpg", orderDate: "2026/11/20", statusDate: "2026/12/18 11:20:05" },
+  { po: "1053334890", store: "1B03 HOLA 台北內湖店", status: "待出貨", file: "", orderDate: "2026/12/01", printedAt: "2026/12/01 15:02:11", viewed: "Y" },
+  { po: "1053334909", store: "1B08 HOLA 高雄左營店", status: "待驗收", file: "1053334909.jpg", orderDate: "2026/11/20", statusDate: "2026/12/18 11:20:05", printedAt: "", viewed: "N" },
   // 下單日期在預設查詢區間（最近兩個月）之前：要指定日期才查得到
-  { po: "1053334924", store: "1B30 HOLA 台中大墩店", status: "已驗收", file: "1796369646925.jpg", orderDate: "2026/10/08" },
+  { po: "1053334924", store: "1B30 HOLA 台中大墩店", status: "已驗收", file: "1796369646925.jpg", orderDate: "2026/10/08", printedAt: "2026/10/08 10:00:00", viewed: "Y" },
 ];
+
+/** 「訂貨單」（店內訂貨單）的測試資料：PDF 一樣是點「訂單編號」連結打開，打開後瀏覽狀態變 Y */
+const STORE_POS = [
+  { po: "1105707574", store: "1B21 HOLA 嘉義店", orderDate: "2026/10/24", expectedDate: "2026/11/07", printedAt: "2026/10/24 16:40:03", viewed: "Y" },
+  { po: "1105712675", store: "1B21 HOLA 嘉義店", orderDate: "2026/12/10", expectedDate: "2026/12/24", printedAt: "", viewed: "N" },
+];
+
+/** 打開訂單 PDF 的函式（兩頁一樣：開 onLineReport 視窗，把 #rptForm 送過去）和表單 */
+function onlineReportScript(action) {
+  return `<form id="rptForm" name="rptForm" method="post" action="${action}!openOnlineReport.action" target="onLineReport"><input type="hidden" name="poNo"></form>
+<script>
+function openOnlineReport(primarykey) {
+    window.open('', 'onLineReport', 'resizable=yes,scrollbars=yes,height=800,width=600');
+    document.rptForm.poNo.value=primarykey;
+    document.rptForm.submit();
+}
+</script>`;
+}
+
+/** 「訂貨單」查詢表單（跟廠送PO單同一套寫法） */
+function poReportForm() {
+  return `<form id="mainForm" name="mainForm" method="post" action="PoReport.action">
+<input type="hidden" name="fid" value="po">
+<table class="query">
+<tr><td><input type="radio" id="isNewFormY" name="isNewForm" value="Y" checked>未開啟訂單(含修改之訂單)</td>
+  <td><input type="radio" id="isNewFormN" name="isNewForm" value="N">訂單進階查詢</td></tr>
+<tr><td>訂單編號：</td><td><input type="text" id="startPoNo" name="startPoNo"> ~ <input type="text" id="endPoNo" name="endPoNo"></td></tr>
+<tr><td><select id="dateType" name="dateType"><option value="orderDate">下單日期</option><option value="expDate">預計交貨日</option></select>：</td>
+  <td><input type="text" id="startDate" name="startDate" value="2026/10/21" readonly> ~ <input type="text" id="endDate" name="endDate" value="2026/12/21" readonly></td></tr>
+</table>
+<input type="submit" name="method:showList" value="查詢">
+<input type="submit" name="method:print" value="列印">
+</form>`;
+}
+
+/** 「訂貨單」查詢結果：未開啟訂單只列瀏覽狀態 N 的；進階查詢照 PO 號和下單日期 */
+function poReportResults(form, allRows) {
+  const inDates = (r) => !form.startDate || (r.orderDate >= form.startDate && r.orderDate <= form.endDate);
+  const rows = allRows.filter((r) => (form.isNewForm === "N" ? r.po >= form.startPoNo && r.po <= form.endPoNo && inDates(r) : r.viewed === "N"));
+  const tr = (r) => `<tr><td><input type="checkbox" name="poNo" value="${r.po}"></td><td>0000148547</td><td>${r.store}</td>
+<td><a href="javascript:openOnlineReport('${r.po}')">${r.po}</a></td><td>${r.orderDate}</td><td>${r.expectedDate}</td><td>${r.printedAt}</td><td>${r.viewed}</td></tr>`;
+  return `<!doctype html><html><head><title>特力集團零售整合供應鏈平台</title></head><body><h3>訂貨單</h3>
+<form id="mainForm" name="mainForm" method="post" action="PoReport.action">
+<table class="grid" border="1"><tr><th><input type="checkbox"></th><th>廠商編號</th><th>訂貨店別</th><th>訂單編號</th><th>下單日期</th><th>預計交貨日</th><th>列印時間</th><th>瀏覽狀態</th></tr>
+${rows.length ? rows.map(tr).join("\n") : `<tr><td colspan="8">查無資料</td></tr>`}
+</table>
+<input type="submit" name="method:print" value="列印"><input type="submit" name="method:back" value="回上頁">
+</form>
+${onlineReportScript("PoReport")}
+</body></html>`;
+}
 
 /** 「廠送PO單」查詢表單：「查詢」和「列印」都是送出鈕，用按鈕的 name 分辨（Struts 的 method:xxx） */
 function deliveryPoForm() {
@@ -138,7 +190,8 @@ function deliveryPoResults(form, allRows = DELIVERY_POS, { maxRangeDays = null }
   const tr = (r, idx) => {
     const i = idx + 1;
     const open = r.status !== "已驗收";
-    return `<tr><td><input type="checkbox" name="poNo" value="${r.po}"></td><td>0000148547</td><td>${r.store}</td><td><a href="javascript:poInfo('${r.po}','2026/08/30')">${r.po}</a></td>
+    return `<tr><td><input type="checkbox" name="poNo" value="${r.po}"></td><td>0000148547</td><td>${r.store}</td><td><a href="javascript:openOnlineReport('${r.po}')">${r.po}</a></td>
+<td>${r.orderDate}</td><td>2026/12/31</td><td>${r.printedAt || ""}</td><td>${r.viewed || ""}</td>
 <td><table><tr><td><input type="text" id="attachDesc${i}" name="attachDesc${i}"><input type="text" id="fileLabel${i}" value="${r.file}" readonly>
   <input type="hidden" id="attachId${i}" value="${r.attachId || (r.file ? "88001" : "")}"><span id="ProgressStatus${i}" style="display:none"><span id="ProgressBar${i}"></span></span>
   ${open && !r.file ? `<input type="button" id="fileName${i}" value="瀏覽...">` : ""}
@@ -154,8 +207,8 @@ function deliveryPoResults(form, allRows = DELIVERY_POS, { maxRangeDays = null }
 ${Array.from({ length: 20 }, (_, k) => slot(k + 1)).join("\n")}
 <form id="mainForm" name="mainForm" method="post" action="DeliveryPoReport.action">
 <table class="grid" border="1"><tr><th><input type="checkbox" onclick="for(i=0;i<this.form.elements.length;i++){if(this.form.elements[i].name=='poNo'){this.form.elements[i].checked=this.checked;}}"></th>
-<th>廠商編號</th><th>訂貨店別</th><th>訂單編號</th><th>上傳送貨(簽收)附件及說明</th><th>驗收狀態</th><th>狀態更新時間</th><th>*預計送貨日</th><th></th></tr>
-${rows.length ? rows.map(tr).join("\n") : tooLong ? "" : `<tr><td colspan="9">查無資料</td></tr>`}
+<th>廠商編號</th><th>訂貨店別</th><th>訂單編號</th><th>下單日期</th><th>預計交貨日</th><th>列印時間</th><th>瀏覽狀態</th><th>上傳送貨(簽收)附件及說明</th><th>驗收狀態</th><th>狀態更新時間</th><th>*預計送貨日</th><th></th></tr>
+${rows.length ? rows.map(tr).join("\n") : tooLong ? "" : `<tr><td colspan="13">查無資料</td></tr>`}
 </table>
 <input type="submit" name="method:print" value="列印"><input type="submit" name="method:back" value="回上頁">
 </form>
@@ -237,7 +290,9 @@ function doPoUpdateDate(poNo, index) {
 function doDownload(seq) { document.fileUploadForm.submit(); }
 function doDelete(seq) { if (confirm('確定刪除？')) { location.href = 'DeliveryPoReport!doDelete.action?seq=' + seq; } }
 setInterval("checkWorkList()", 500);
-</script></body></html>`;
+</script>
+${onlineReportScript("DeliveryPoReport")}
+</body></html>`;
 }
 
 /**
@@ -559,6 +614,10 @@ export async function startMockSite({
   const deleted = [];
   const printed = [];
   const deliveryQueries = [];
+  const poReportQueries = [];
+  // 打開訂單 PDF（點「訂單編號」連結）：偵察不該發生；發生的話照真實網站把瀏覽狀態改成 Y
+  const openedReports = [];
+  const storePos = structuredClone(STORE_POS);
   // 廠送PO單：這個模擬站自己的資料（上傳後會變），收到的檔案、「上傳附件」
   const deliveryPos = structuredClone(DELIVERY_POS);
   const uploads = [];
@@ -692,6 +751,24 @@ export async function startMockSite({
           return html(200, deliveryPoResults(form, deliveryPos, { maxRangeDays: deliveryMaxRangeDays }));
         });
       }
+      if (action === "PoReport.action" && req.method === "GET") {
+        return html(200, `<!doctype html><html><head><title>特力集團零售整合供應鏈平台</title></head><body><h3>訂貨單</h3>${poReportForm()}</body></html>`);
+      }
+      if (action === "PoReport.action" && req.method === "POST") {
+        return readForm((form) => {
+          poReportQueries.push(form);
+          return html(200, poReportResults(form, storePos));
+        });
+      }
+      if (/^(PoReport|DeliveryPoReport)!openOnlineReport\.action$/.test(action) && req.method === "POST") {
+        return readForm((form) => {
+          openedReports.push({ action, poNo: form.poNo });
+          const row = [...storePos, ...deliveryPos].find((r) => r.po === form.poNo);
+          if (row) Object.assign(row, { viewed: "Y", printedAt: "2026/12/21 09:00:00" });
+          res.writeHead(200, { "Content-Type": "application/pdf" });
+          return res.end("%PDF-1.4\n% mock\n");
+        });
+      }
       if (url.pathname === "/TLW/js/mock-libs.js" && req.method === "GET") {
         res.writeHead(200, { "Content-Type": "application/javascript; charset=utf-8" });
         return res.end(MOCK_LIBS_JS);
@@ -746,6 +823,9 @@ export async function startMockSite({
     printed,
     deleted,
     deliveryQueries,
+    poReportQueries,
+    openedReports,
+    storePos,
     deliveryPos,
     uploads,
     processed,
