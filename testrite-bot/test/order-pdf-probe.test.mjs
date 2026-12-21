@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { startMockSite } from "./mock-site.mjs";
 import { withTestriteSession } from "../lib/session.mjs";
-import { OPEN_REPORT_POST, fetchOnlineReport, openReportChecks, pdfInfo, queryOrderPage } from "../lib/order-pdf.mjs";
+import { OPEN_REPORT_POST, REPORT_SERVICE_DENY, REPORT_SERVICE_MAX, REPORT_SERVICE_POST, openReportChecks, pdfInfo, queryOrderPage } from "../lib/order-pdf.mjs";
 import { formatProbeReport, parseOpenSpecs, runOrderPdfProbe } from "../order-pdf-probe.mjs";
 
 const USER = "TLW000000";
@@ -44,6 +44,32 @@ test("openReportChecks：只准打開現在這一頁、這張 PO，只送 poNo�
   assert.ok(!OPEN_REPORT_POST.test("/TLW/InvPoDetail!poInfoMultiPo.action"));
 });
 
+test("openReportChecks：報表服務只在打開這張單的 PDF 之後放行，每張最多 3 次", () => {
+  let target = null;
+  const opened = new Map();
+  const reports = new Map();
+  const [open, service] = openReportChecks(() => target, opened, reports);
+  const send = () => service.check({ method: "POST", url: new URL("https://x/TLW/OnLineReportService.do"), body: "poNo=1105707574&format=pdf" });
+  assert.ok(service.path.test("/TLW/OnLineReportService.do"));
+  assert.ok(service.path.test("/TLW/jsp/common/OnLineReportService.do"));
+  assert.ok(!service.path.test("/TLW/OnLineReportService.do/delete"));
+  assert.ok(!service.path.test("/TLW/ReportQueue.action"));
+  assert.equal(REPORT_SERVICE_POST, service.path);
+  assert.match(send(), /現在沒有要打開的單，卻送到報表服務/);
+  target = { action: "PoReport.action", po: "1105707574" };
+  assert.match(send(), /還沒打開這張 PO 的 PDF/);
+  assert.equal(open.check({ method: "POST", url: new URL("https://x/TLW/PoReport!openOnlineReport.action"), body: "poNo=1105707574" }), null);
+  for (let i = 0; i < REPORT_SERVICE_MAX; i++) assert.equal(send(), null);
+  assert.match(send(), /送到報表服務超過 3 次/);
+  assert.equal(reports.get("1105707574"), 3);
+  target = null;
+  assert.match(send(), /現在沒有要打開的單/);
+  // 送出內容像刪除、取消的照樣擋下
+  assert.ok(REPORT_SERVICE_DENY.test("cmd=deleteReport"));
+  assert.ok(REPORT_SERVICE_DENY.test("action=取消"));
+  assert.ok(!REPORT_SERVICE_DENY.test("reportName=PO_REPORT&poNo=1105707574&format=pdf"));
+});
+
 test("pdfInfo：頁數、產生工具、產生時間、SHA-256，不讀內文", () => {
   const pdf = Buffer.from(
     [
@@ -74,33 +100,51 @@ async function withSite(options, fn) {
   }
 }
 
-test("點開兩張已經開過的單：拿到 PDF、存成 600、列出列印時間前後", { skip, timeout: 180_000 }, async () => {
+test("點開兩張已經開過的單：照真實網站的中間網頁跑完拿到 PDF、存成 600、列出列印時間前後", { skip, timeout: 180_000 }, async () => {
   await withSite({}, async (site, dir) => {
     const specs = parseOpenSpecs(["PoReport.action:1105707574:2026/10/24", "DeliveryPoReport.action:1053334890:2026/12/01"]);
     const postsBefore = site.posts.length;
-    const report = await runOrderPdfProbe({ config: { user: USER, secret: SECRET, baseUrl: site.url }, specs, outputDir: dir, log: () => {} });
+    const report = await runOrderPdfProbe({ config: { user: USER, secret: SECRET, baseUrl: site.url }, specs, outputDir: dir, log: () => {}, wait: { idle: 3_000 } });
     const out = formatProbeReport(report);
 
-    // 送出的請求：登入、每張查詢 → 打開 PDF → 再查一次
+    // 送出的請求：登入、每張查詢 → 打開 PDF → 中間網頁自己送報表服務 → 再查一次
     assert.deepEqual(site.posts.slice(postsBefore), [
       "POST /auth/realms/partner/login-actions/authenticate",
       "POST /TLW/KeyClockLogin.action",
       "POST /TLW/PoReport.action",
       "POST /TLW/PoReport!openOnlineReport.action",
+      "POST /TLW/OnLineReportService.do",
       "POST /TLW/PoReport.action",
       "POST /TLW/DeliveryPoReport.action",
       "POST /TLW/DeliveryPoReport!openOnlineReport.action",
+      "POST /TLW/OnLineReportService.do",
       "POST /TLW/DeliveryPoReport.action",
     ]);
     assert.deepEqual(site.openedReports, [
       { action: "PoReport!openOnlineReport.action", poNo: "1105707574", fields: ["poNo"] },
       { action: "DeliveryPoReport!openOnlineReport.action", poNo: "1053334890", fields: ["poNo"] },
     ]);
+    // 報表服務收到的是中間網頁自己的表單（程式沒有改內容）
+    assert.deepEqual(
+      site.reportServicePosts.map((f) => [f.poNo, f.format, f.ticket]),
+      [
+        ["1105707574", "pdf", "SECRETTOKENVALUE"],
+        ["1053334890", "pdf", "SECRETTOKENVALUE"],
+      ],
+    );
     assert.ok(site.poReportQueries.every((q) => q.isNewForm === "N" && q["method:print"] === undefined));
 
-    assert.match(out, /▸ 1105707574（訂貨單）\n +特力查詢：「訂貨單」下單日期 2026\/10\/09 ～ 2026\/11\/08\n +點開前：下單日期 2026\/10\/24、列印時間 2026\/10\/24 16:40:03、瀏覽狀態 Y/);
-    assert.match(out, /請求：POST http:\/\/127\.0\.0\.1:\d+\/TLW\/PoReport!openOnlineReport\.action → 200 application\/pdf，1K，inline; filename=…，是 PDF ✅/);
-    assert.match(out, /PDF：2 頁，1K，產生工具 JasperReports Library version 6\.20\.0，產生時間 2026\/12\/21 15:00:00，SHA-256 [0-9a-f]{12}/);
+    assert.match(out, /▸ 1105707574（訂貨單）\n +特力查詢：「訂貨單」下單日期 2026\/10\/09 ～ 2026\/11\/08\n +點開前：下單日期 2026\/10\/24、列印時間 2026\/10\/24 16:40:03、瀏覽狀態 Y\n +新視窗：1 個（看完已關閉）/);
+    assert.match(out, /請求：POST http:\/\/127\.0\.0\.1:\d+\/TLW\/PoReport!openOnlineReport\.action → 200 text\/html，1K\n/);
+    assert.match(out, /　框架：olrHead → jsp\/common\/OLRHead\.jsp、olrBody → jsp\/common\/Redirect\.jsp/);
+    assert.match(
+      out,
+      /　表單 olrForm：POST OnLineReportService\.do，送到視窗 olrBody；欄位 reportName（hidden，文字 9 字）、poNo（hidden，這張 PO）、format（hidden，pdf）、ticket（hidden，文字 16 字）/,
+    );
+    assert.match(out, /　程式：onload: init\(\)\n +　程式：document\.olrForm\.submit\(\);/);
+    assert.match(out, /請求：GET http:\/\/127\.0\.0\.1:\d+\/TLW\/jsp\/common\/OLRHead\.jsp → 200 text\/html，1K/);
+    assert.match(out, /請求：POST http:\/\/127\.0\.0\.1:\d+\/TLW\/OnLineReportService\.do → 200 application\/pdf，1K，是 PDF ✅/);
+    assert.match(out, /PDF（從回應拿到）：2 頁，1K，產生工具 JasperReports Library version 6\.20\.0，產生時間 2026\/12\/21 15:00:00，SHA-256 [0-9a-f]{12}/);
     assert.match(out, /點開後：列印時間 2026\/10\/24 16:40:03 → 2026\/12\/21 15:01:00（變了）、瀏覽狀態 Y（沒變）/);
     assert.match(out, /▸ 1053334890（廠送PO單）(?:\n.*)*?\n +點開後：列印時間 2026\/12\/01 15:02:11 → 2026\/12\/21 15:02:00（變了）、瀏覽狀態 Y（沒變）、驗收狀態 待出貨（沒變）/);
     assert.equal((out.match(/結果：✅ 拿到 PDF/g) || []).length, 2);
@@ -117,7 +161,38 @@ test("點開兩張已經開過的單：拿到 PDF、存成 600、列出列印時
 
     assert.match(out, /== 唯讀保護 ==\n沒有擋下任何請求 ✅/);
     assert.match(out, /放行的請求：POST http:\/\/127\.0\.0\.1:\d+\/TLW\/PoReport!openOnlineReport\.action（送出欄位：poNo）/);
-    assert.doesNotMatch(out, /嘉義店|台北內湖店|TLW000000/);
+    assert.match(out, /放行的請求：POST http:\/\/127\.0\.0\.1:\d+\/TLW\/OnLineReportService\.do（送出欄位：reportName, poNo, format, ticket）/);
+    // 網頁文字（客人資料）、欄位值（票）、PO 號以外的資料都不印
+    assert.doesNotMatch(out, /王小明|0912345678|SECRETTOKENVALUE|報表產生中|嘉義店|台北內湖店|TLW000000|poNo=/);
+    assert.doesNotMatch(out, /其他狀況/);
+  });
+});
+
+test("報表服務沒有回 PDF：列出新視窗的請求，照樣再查一次比對列印時間", { skip, timeout: 180_000 }, async () => {
+  await withSite({ onlineReportMode: "olr-nopdf" }, async (site, dir) => {
+    const specs = parseOpenSpecs(["PoReport.action:1105707574:2026/10/24"]);
+    const report = await runOrderPdfProbe({ config: { user: USER, secret: SECRET, baseUrl: site.url }, specs, outputDir: dir, log: () => {}, wait: { idle: 2_000 } });
+    const out = formatProbeReport(report);
+    assert.match(out, /請求：POST http:\/\/127\.0\.0\.1:\d+\/TLW\/OnLineReportService\.do → 200 text\/html，1K\n +　網頁標題「報表」/);
+    assert.match(out, /　表單 olrForm：.*format（hidden，空白）/);
+    assert.match(out, /點開後：列印時間 2026\/10\/24 16:40:03 → 2026\/12\/21 15:01:00（變了）、瀏覽狀態 Y（沒變）\n +結果：❌ 沒有拿到 PDF/);
+    assert.deepEqual(fs.readdirSync(dir), []);
+    assert.equal(site.openedReports.length, 1);
+    assert.equal(site.reportServicePosts.length, 1);
+    assert.match(out, /沒有擋下任何請求 ✅/);
+  });
+});
+
+test("打開 PDF 直接回 PDF（沒有中間網頁）也拿得到", { skip, timeout: 180_000 }, async () => {
+  await withSite({ onlineReportMode: "pdf" }, async (site, dir) => {
+    const specs = parseOpenSpecs(["DeliveryPoReport.action:1053334890:2026/12/01"]);
+    const report = await runOrderPdfProbe({ config: { user: USER, secret: SECRET, baseUrl: site.url }, specs, outputDir: dir, log: () => {}, wait: { idle: 3_000 } });
+    const out = formatProbeReport(report);
+    assert.match(out, /請求：POST http:\/\/127\.0\.0\.1:\d+\/TLW\/DeliveryPoReport!openOnlineReport\.action → 200 application\/pdf，1K，是 PDF ✅/);
+    assert.match(out, /結果：✅ 拿到 PDF/);
+    assert.equal(fs.readdirSync(dir).length, 1);
+    assert.deepEqual(site.reportServicePosts, []);
+    assert.match(out, /沒有擋下任何請求 ✅/);
   });
 });
 
@@ -135,21 +210,20 @@ test("還沒開過的單（瀏覽狀態 N）不點開，查不到的單算失敗
   });
 });
 
-test("PDF 包在網頁裡：照內嵌網址再 GET 一次拿到 PDF，網頁內容（客人資料）不印出來", { skip, timeout: 180_000 }, async () => {
+test("PDF 包在網頁的 iframe 裡：新視窗自己 GET，拿到 PDF，網頁內容（客人資料）不印出來", { skip, timeout: 180_000 }, async () => {
   await withSite({ onlineReportMode: "html" }, async (site, dir) => {
     const specs = parseOpenSpecs(["PoReport.action:1105707574:2026/10/24"]);
-    const report = await runOrderPdfProbe({ config: { user: USER, secret: SECRET, baseUrl: site.url }, specs, outputDir: dir, log: () => {} });
+    const report = await runOrderPdfProbe({ config: { user: USER, secret: SECRET, baseUrl: site.url }, specs, outputDir: dir, log: () => {}, wait: { idle: 3_000 } });
     const out = formatProbeReport(report);
-    assert.match(out, /請求：POST http:\/\/127\.0\.0\.1:\d+\/TLW\/PoReport!openOnlineReport\.action → 200 text\/html，1K\n/);
+    assert.match(out, /請求：POST http:\/\/127\.0\.0\.1:\d+\/TLW\/PoReport!openOnlineReport\.action → 200 text\/html，1K\n +　網頁標題「訂單列印」\n +　框架：（沒名稱） → \/TLW\/report\/viewPdf\.action\n/);
     assert.match(out, /請求：GET http:\/\/127\.0\.0\.1:\d+\/TLW\/report\/viewPdf\.action → 200 application\/pdf，1K，是 PDF ✅/);
-    assert.match(out, /回來的是網頁：標題「訂單列印」；表單 （沒有）；內嵌網址 1 個/);
     assert.match(out, /結果：✅ 拿到 PDF/);
     assert.doesNotMatch(out, /王小明|0912345678|SECRETTOKENVALUE|poNo=/);
     assert.equal(fs.readdirSync(dir).length, 1);
   });
 });
 
-test("唯讀保護：打開的 PDF 不是現在處理的那張 PO，就擋下", { skip, timeout: 120_000 }, async () => {
+test("唯讀保護：打開的 PDF 不是現在處理的那張 PO、或沒有在處理的單，就擋下；報表服務也一樣", { skip, timeout: 120_000 }, async () => {
   await withSite({}, async (site) => {
     let target = null;
     const config = { user: USER, secret: SECRET, baseUrl: site.url };
@@ -157,18 +231,66 @@ test("唯讀保護：打開的 PDF 不是現在處理的那張 PO，就擋下", 
       config,
       async ({ page, guard }) => {
         const { frame } = await queryOrderPage(page, config, "PoReport.action", { po: "1105707574", startDate: "2026/10/09", endDate: "2026/11/08" });
+        // 新視窗開了以後，等表單送出被擋下（違規多一筆）再關掉
+        const tryOpen = async (po) => {
+          const count = guard.violations.length;
+          const popup = page.context().waitForEvent("page");
+          await frame.evaluate((p) => window.openOnlineReport(p), po);
+          const opened = await popup;
+          for (let i = 0; i < 50 && guard.violations.length === count; i++) await new Promise((r) => setTimeout(r, 100));
+          await opened.close();
+        };
         target = { action: "PoReport.action", po: "1105707574" };
-        await assert.rejects(frame.evaluate(fetchOnlineReport, { path: "PoReport!openOnlineReport.action", po: "1105712675", maxBytes: 1_000_000 }));
+        await tryOpen("1105712675");
         target = null;
-        await assert.rejects(frame.evaluate(fetchOnlineReport, { path: "PoReport!openOnlineReport.action", po: "1105707574", maxBytes: 1_000_000 }));
+        await tryOpen("1105707574");
+        // 沒有打開過，直接送報表服務
+        target = { action: "PoReport.action", po: "1105707574" };
+        await frame.evaluate(() => fetch("OnLineReportService.do", { method: "POST", body: new URLSearchParams({ poNo: "1105707574", format: "pdf" }) }).catch(() => null));
+        target = null;
         return guard.violations;
       },
-      { allowPosts: [/^\/TLW\/PoReport\.action$/, OPEN_REPORT_POST], checks: openReportChecks(() => target) },
+      { allowPosts: [/^\/TLW\/PoReport\.action$/, OPEN_REPORT_POST, REPORT_SERVICE_POST], checks: openReportChecks(() => target) },
     );
-    assert.equal(violations.length, 2);
+    assert.equal(violations.length, 3);
     assert.match(violations[0], /PoReport!openOnlineReport\.action（打開的 PDF 不是現在處理的這張 PO）/);
     assert.match(violations[1], /（現在沒有要打開的單，卻要打開 PDF）/);
+    assert.match(violations[2], /OnLineReportService\.do（還沒打開這張 PO 的 PDF，卻送到報表服務）/);
     assert.deepEqual(site.openedReports, []);
+    assert.deepEqual(site.reportServicePosts, []);
     assert.equal(site.storePos.find((r) => r.po === "1105712675").viewed, "N");
+  });
+});
+
+test("唯讀保護的 inspect：放行的請求由 Playwright 代送，回應先給檢查看過，頁面拿到一樣的內容；擋下的不會送出", { skip, timeout: 120_000 }, async () => {
+  await withSite({}, async (site) => {
+    const seen = [];
+    const config = { user: USER, secret: SECRET, baseUrl: site.url };
+    const result = await withTestriteSession(
+      config,
+      async ({ page, guard }) => {
+        await page.goto(`${site.url}/TLW/PoReport.action`);
+        const pageGot = await page.evaluate(async () => {
+          const r = await fetch("/TLW/report/viewPdf.action?poNo=1105707574");
+          return { status: r.status, type: r.headers.get("content-type"), head: (await r.text()).slice(0, 8) };
+        });
+        const blocked = await page.evaluate(() => fetch("/TLW/report/viewPdf.action?poNo=1", { method: "POST" }).then(() => "sent", () => "blocked"));
+        return { pageGot, blocked, violations: guard.violations };
+      },
+      {
+        inspect: [
+          {
+            path: /\/viewPdf\.action$/,
+            when: (request) => request.method() === "GET",
+            inspect: ({ request, url, status, headers, body }) => seen.push({ method: request.method(), path: url.pathname, status, type: headers["content-type"], head: body.subarray(0, 5).toString("latin1") }),
+          },
+        ],
+      },
+    );
+    assert.deepEqual(seen, [{ method: "GET", path: "/TLW/report/viewPdf.action", status: 200, type: "application/pdf", head: "%PDF-" }]);
+    assert.deepEqual(result.pageGot, { status: 200, type: "application/pdf", head: "%PDF-1.4" });
+    assert.equal(result.blocked, "blocked");
+    assert.equal(result.violations.length, 1);
+    assert.ok(!site.posts.includes("POST /TLW/report/viewPdf.action"));
   });
 });

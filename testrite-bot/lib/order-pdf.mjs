@@ -206,85 +206,22 @@ export const rowValue = (row, label) => (row?.cells || []).find((c) => c.label =
 export const isViewed = (row) => /^(Y|是|已)/i.test(rowValue(row, "瀏覽狀態") || "");
 
 /**
- * （在頁面裡執行）送出和「訂單編號」連結一樣的請求（POST poNo），把回來的東西拿回來，不開新視窗。
- * 回來的是網頁的話，找出裡面同網域的內嵌網址（iframe、embed、object、轉址），最多再 GET 3 個，找到 PDF 就停。
- * 網頁內容不回傳（可能有客人的姓名、地址），只回傳標題、表單送去哪裡、找到幾個網址。
+ * 特力的線上報表服務：打開 PDF 的請求（openOnlineReport.action）回來的是一個中間網頁，
+ * 網頁裡的表單再 POST 到 OnLineReportService.do 產生 PDF（2026/12/21 第 2 步實測）。
  */
-export async function fetchOnlineReport({ path, po, maxBytes }) {
-  const toBase64 = (buf) => {
-    let bin = "";
-    for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
-    return btoa(bin);
-  };
-  const steps = [];
-  const grab = async (url, init) => {
-    const r = await fetch(url, { credentials: "include", ...init });
-    const buf = new Uint8Array(await r.arrayBuffer());
-    const step = {
-      method: init.method || "GET",
-      url: r.url,
-      redirected: r.redirected,
-      status: r.status,
-      contentType: r.headers.get("content-type") || "",
-      disposition: r.headers.get("content-disposition") || "",
-      size: buf.length,
-      isPdf: String.fromCharCode.apply(null, buf.subarray(0, 5)) === "%PDF-",
-    };
-    steps.push(step);
-    return { step, buf };
-  };
-  const first = await grab(path, {
-    method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: `poNo=${encodeURIComponent(po)}`,
-  });
-  let pdf = first.step.isPdf ? first.buf : null;
-  let html = null;
-  if (!pdf && first.buf.length && !/pdf|octet-stream/i.test(first.step.contentType)) {
-    const text = new TextDecoder("utf-8").decode(first.buf);
-    const doc = new DOMParser().parseFromString(text, "text/html");
-    const found = [];
-    for (const el of doc.querySelectorAll("iframe[src], frame[src], embed[src], object[data], a[href]")) {
-      found.push(el.getAttribute("src") || el.getAttribute("data") || el.getAttribute("href"));
-    }
-    const meta = doc.querySelector('meta[http-equiv="refresh" i]');
-    const refresh = meta && /url\s*=\s*(.+)$/i.exec(meta.getAttribute("content") || "");
-    if (refresh) found.push(refresh[1].trim().replace(/^['"]|['"]$/g, ""));
-    for (const m of text.matchAll(/(?:location(?:\.href)?\s*=|location\.replace\(|window\.open\()\s*['"]([^'"]+)['"]/g)) found.push(m[1]);
-    const base = first.step.url || location.href;
-    const candidates = [...new Set(found)]
-      .filter((u) => u && !/^(javascript:|#|mailto:)/i.test(u))
-      .map((u) => {
-        try {
-          return new URL(u, base);
-        } catch {
-          return null;
-        }
-      })
-      .filter((u) => u && u.origin === location.origin)
-      .map((u) => u.href);
-    html = {
-      title: (doc.title || "").replace(/\s+/g, " ").trim().slice(0, 60),
-      forms: [...doc.forms].map((f) => `${(f.getAttribute("method") || "get").toUpperCase()} ${f.getAttribute("action") || "（同一頁）"}`).slice(0, 5),
-      candidates: candidates.length,
-    };
-    for (const url of candidates.slice(0, 3)) {
-      const next = await grab(url, { method: "GET" });
-      if (next.step.isPdf) {
-        pdf = next.buf;
-        break;
-      }
-    }
-  }
-  if (pdf && pdf.length > maxBytes) return { steps, html, tooLarge: pdf.length, pdfBase64: "" };
-  return { steps, html, tooLarge: 0, pdfBase64: pdf ? toBase64(pdf) : "" };
-}
+export const REPORT_SERVICE_POST = /^\/TLW\/(?:[\w-]+\/)*OnLineReportService\.do$/;
+/** 報表服務的請求裡，送出內容像刪除、取消的照樣擋下 */
+export const REPORT_SERVICE_DENY = /delete|刪除|cancel|取消|remove/i;
+/** 打開一張單的 PDF 時，報表服務最多放行幾次（中間網頁有兩個表單） */
+export const REPORT_SERVICE_MAX = 3;
 
 /**
- * 唯讀保護的額外檢查：打開 PDF 只准送現在處理的那一頁、那張 PO，每張只准一次。
- * getTarget：() => { action, po } | null；opened：Map(PO → 次數)，檢查通過才加一。
+ * 唯讀保護的額外檢查：
+ * - 打開 PDF（openOnlineReport）只准送現在處理的那一頁、那張 PO，只有 poNo 一個欄位，每張一次。
+ * - 報表服務（OnLineReportService.do）只在打開這張單的 PDF 時放行，每張最多 REPORT_SERVICE_MAX 次。
+ * getTarget：() => { action, po } | null；opened：Map(PO → 次數)、reports：Map(PO → 次數)，檢查通過才加一。
  */
-export function openReportChecks(getTarget, opened = new Map()) {
+export function openReportChecks(getTarget, opened = new Map(), reports = new Map()) {
   return [
     {
       path: OPEN_REPORT_POST,
@@ -302,7 +239,59 @@ export function openReportChecks(getTarget, opened = new Map()) {
         return null;
       },
     },
+    {
+      path: REPORT_SERVICE_POST,
+      check: () => {
+        const target = getTarget();
+        if (!target) return "現在沒有要打開的單，卻送到報表服務";
+        if (!opened.get(target.po)) return "還沒打開這張 PO 的 PDF，卻送到報表服務";
+        if ((reports.get(target.po) || 0) >= REPORT_SERVICE_MAX) return `這張 PO 送到報表服務超過 ${REPORT_SERVICE_MAX} 次`;
+        reports.set(target.po, (reports.get(target.po) || 0) + 1);
+        return null;
+      },
+    },
   ];
+}
+
+/**
+ * （在頁面裡執行，用 DOMParser 解析，不執行裡面的程式）中間網頁的結構：框架、表單（欄位只給名稱和種類，
+ * 不給值；值剛好是這張 PO、空白、或 PDF／XLS 這類格式字才寫出來）、和送出有關的程式行。
+ * 網頁文字不回傳（可能有客人的姓名、地址）。
+ */
+export function describeHtml({ html, po }) {
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  const clean = (s) => (s || "").replace(/\s+/g, " ").trim();
+  const kind = (value) => {
+    const v = String(value ?? "");
+    if (v === po) return "這張 PO";
+    if (!v) return "空白";
+    if (/^(pdf|xls|xlsx|csv|html|doc|rtf|y|n|true|false)$/i.test(v)) return v;
+    if (/^\d+$/.test(v)) return `數字 ${v.length} 位`;
+    return `文字 ${v.length} 字`;
+  };
+  const forms = [...doc.forms].map((f) => ({
+    name: f.getAttribute("name") || f.id || "",
+    action: f.getAttribute("action") || "",
+    method: (f.getAttribute("method") || "get").toUpperCase(),
+    target: f.getAttribute("target") || "",
+    fields: [...f.elements]
+      .filter((el) => el.name)
+      .map((el) => ({ name: el.name, type: el.type || el.tagName.toLowerCase(), kind: kind(el.value) }))
+      .slice(0, 30),
+  }));
+  const frames = [...doc.querySelectorAll("frame, iframe")].map((el) => ({ name: el.getAttribute("name") || "", src: el.getAttribute("src") || "" }));
+  const pattern = /submit|action|target|location|open\(|\.do\b|\.jsp\b|format|report|onload/i;
+  const lines = [];
+  const sources = [...doc.scripts].filter((s) => !s.src).map((s) => s.textContent || "");
+  const onload = doc.body?.getAttribute("onload") || doc.querySelector("frameset")?.getAttribute("onload");
+  if (onload) sources.unshift(`onload: ${onload}`);
+  for (const text of sources) {
+    for (const line of text.split("\n")) {
+      const t = clean(line);
+      if (t && pattern.test(t) && lines.length < 40) lines.push(t.slice(0, 200));
+    }
+  }
+  return { title: clean(doc.title).slice(0, 60), forms, frames, scripts: [...doc.scripts].filter((s) => s.src).map((s) => s.getAttribute("src")).slice(0, 10), lines };
 }
 
 /** PDF 的基本資料（不讀內文）：頁數、產生工具、產生時間、SHA-256 */

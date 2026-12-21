@@ -58,10 +58,41 @@ export function decodeBody(body) {
  *   checks：放行的請求裡，路徑符合 path 的再交給 check({ method, url, body }) 判斷；
  *     回傳字串（擋下的原因）就擋下，回傳 null 才放行。url 是 URL 物件，body 是原始送出內容（可能是 null）。
  *     上傳簽收單用這個確認「只送到現在要上傳的那一列、那一張 PO」。
+ *   inspect：放行的請求裡（已經通過上面的檢查），路徑符合 path、when(request) 回傳 true 的，改由 Playwright
+ *     代送（route.fetch），把回應交給 inspect({ request, url, status, headers, body }) 看過再原封不動交給頁面。
+ *     用來拿到瀏覽器自己會吃掉的內容（例如新視窗裡的 PDF 會被內建檢視器接走，頁面拿不到原始檔）。
  * @returns {Promise<{ violations: string[], allowed: Map<string, string[]> }>}
  *   allowed：放行的非登入 POST（路徑 → 送出的欄位名稱）
  */
-export async function installReadOnlyGuard(context, allowPosts = [], { denyRules = [], checks = [] } = {}) {
+/** 代送後交還頁面時不帶的標頭：內容已經解壓縮、長度會重算；cookie 代送時已經存進瀏覽器 */
+const DROP_ON_FULFILL = new Set(["content-encoding", "content-length", "transfer-encoding", "set-cookie"]);
+
+/** 由 Playwright 代送這個請求，回應交給 rule.inspect 看過，再交還頁面 */
+async function fetchAndInspect(route, rule) {
+  let response;
+  try {
+    response = await route.fetch();
+  } catch {
+    // 不重送（可能已經送出），直接當成連線失敗
+    return route.abort("failed").catch(() => {});
+  }
+  const body = await response.body().catch(() => Buffer.alloc(0));
+  try {
+    rule.inspect({ request: route.request(), url: new URL(route.request().url()), status: response.status(), headers: response.headers(), body });
+  } catch {
+    // 檢查的程式出錯不影響頁面
+  }
+  const headers = {};
+  for (const { name, value } of response.headersArray()) {
+    const key = name.toLowerCase();
+    if (DROP_ON_FULFILL.has(key)) continue;
+    headers[key] = key in headers ? `${headers[key]}, ${value}` : value;
+  }
+  // 新視窗可能已經關掉了，交不回去就算了
+  return route.fulfill({ status: response.status(), headers, body }).catch(() => {});
+}
+
+export async function installReadOnlyGuard(context, allowPosts = [], { denyRules = [], checks = [], inspect = [] } = {}) {
   const rules = [...LOGIN_POST_RULES, ...allowPosts];
   const guard = { violations: [], allowed: new Map() };
   await context.route("**/*", async (route) => {
@@ -91,6 +122,11 @@ export async function installReadOnlyGuard(context, allowPosts = [], { denyRules
         const key = `${method} ${stripUrl(request.url())}`;
         const names = postFieldNames(request.postData());
         guard.allowed.set(key, [...new Set([...(guard.allowed.get(key) || []), ...names])]);
+      }
+      if (inspect.length && /^https?:$/.test(new URL(request.url()).protocol)) {
+        const pathname = new URL(request.url()).pathname;
+        const rule = inspect.find((r) => r.path.test(pathname) && (!r.when || r.when(request)));
+        if (rule) return fetchAndInspect(route, rule);
       }
       return route.continue();
     }
