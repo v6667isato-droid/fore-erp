@@ -102,6 +102,19 @@ const STORE_POS = [
   { po: "1105712675", store: "1B21 HOLA 嘉義店", orderDate: "2026/12/10", expectedDate: "2026/12/24", printedAt: "", viewed: "N" },
 ];
 
+/** 訂單 PDF（兩頁，像報表工具產生的） */
+function mockOrderPdf(po) {
+  return [
+    "%PDF-1.4",
+    "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj",
+    "2 0 obj << /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >> endobj",
+    "3 0 obj << /Type /Page /Parent 2 0 R >> endobj",
+    "4 0 obj << /Type /Page /Parent 2 0 R >> endobj",
+    `5 0 obj << /Producer (JasperReports Library version 6.20.0) /CreationDate (D:20261221150000+08'00') /Title (PO ${po}) >> endobj`,
+    "%%EOF",
+  ].join("\n");
+}
+
 /** 打開訂單 PDF 的函式（兩頁一樣：開 onLineReport 視窗，把 #rptForm 送過去）和表單 */
 function onlineReportScript(action) {
   return `<form id="rptForm" name="rptForm" method="post" action="${action}!openOnlineReport.action" target="onLineReport"><input type="hidden" name="poNo"></form>
@@ -605,6 +618,8 @@ export async function startMockSite({
   processFails = false,
   // 廠送PO單：下單日期區間超過幾天就回空的（真實網站 2 個月可以、12 個月回空的）
   deliveryMaxRangeDays = 62,
+  // 打開訂單 PDF：pdf＝直接回 PDF；html＝回一個網頁，PDF 在內嵌的 iframe 裡（另一個 GET）
+  onlineReportMode = "pdf",
 }) {
   const posts = [];
   // 我的報表：一開始就有一份舊的應付帳款對帳單（測試要能分辨哪一份是這次產生的）
@@ -762,12 +777,20 @@ export async function startMockSite({
       }
       if (/^(PoReport|DeliveryPoReport)!openOnlineReport\.action$/.test(action) && req.method === "POST") {
         return readForm((form) => {
-          openedReports.push({ action, poNo: form.poNo });
+          openedReports.push({ action, poNo: form.poNo, fields: Object.keys(form) });
           const row = [...storePos, ...deliveryPos].find((r) => r.po === form.poNo);
-          if (row) Object.assign(row, { viewed: "Y", printedAt: "2026/12/21 09:00:00" });
-          res.writeHead(200, { "Content-Type": "application/pdf" });
-          return res.end("%PDF-1.4\n% mock\n");
+          if (row) Object.assign(row, { viewed: "Y", printedAt: `2026/12/21 15:0${openedReports.length}:00` });
+          if (onlineReportMode === "html") {
+            return html(200, `<html><head><title>訂單列印</title></head><body>客戶 王小明 0912345678
+<iframe src="/TLW/report/viewPdf.action?poNo=${form.poNo}&token=SECRETTOKENVALUE"></iframe></body></html>`);
+          }
+          res.writeHead(200, { "Content-Type": "application/pdf;charset=UTF-8", "Content-Disposition": `inline; filename="${form.poNo}.pdf"` });
+          return res.end(mockOrderPdf(form.poNo));
         });
+      }
+      if (action === "viewPdf.action" && req.method === "GET") {
+        res.writeHead(200, { "Content-Type": "application/pdf" });
+        return res.end(mockOrderPdf(url.searchParams.get("poNo")));
       }
       if (url.pathname === "/TLW/js/mock-libs.js" && req.method === "GET") {
         res.writeHead(200, { "Content-Type": "application/javascript; charset=utf-8" });

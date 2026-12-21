@@ -14,6 +14,7 @@
     "reports": "node reports.mjs",
     "monthly": "node monthly.mjs",
     "upload-receipts": "node upload-receipts.mjs",
+    "order-pdf-probe": "node order-pdf-probe.mjs",
     "test": "node --test test/*.test.mjs"
   },
   "dependencies": {

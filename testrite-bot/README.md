@@ -25,6 +25,7 @@
   `.env` 寫 `TESTRITE_UPLOAD_ENABLED=0` 是緊急停止。「更新日期」、「刪除」、「列印」、PO 連結一律不碰。
 - **訂單 PDF 不能動到「未開啟」：** 新訂單在特力是「未開啟」，Patrick 他們靠這個發現新單和改過的單。
   點「訂單編號」連結打開 PDF 很可能會把單標成已開啟，所以程式不點還沒開過的單；要點開任何 PDF 都要先經過 Patrick 同意。
+  第 2 步（`order-pdf-probe.mjs`）只准打開 `--open` 指定的單，每張一次，唯讀保護會檢查 PO 號和頁面。
 - **ERP 金鑰也只在主機上：** `SUPABASE_SERVICE_ROLE_KEY`（可以讀寫整個 ERP）和 `TELEGRAM_BOT_TOKEN`
   一樣只放在 fore-bot 的 `.env`，錯誤訊息和 log 都不會印出來。
 
@@ -50,7 +51,8 @@
 | `lib/monthly.mjs` | 每月對帳的判斷邏輯：一筆匯款 → 對帳單＋明細、驗算、要標記收款的訂單、月結摘要 |
 | `recon.mjs` | 第 1 步：選單偵察（`npm run recon`） |
 | `lib/delivery-po.mjs` | 「廠送PO單」共用：查一張 PO（訂單進階查詢＋下單日期）、讀每列的驗收狀態和上傳欄位 |
-| `lib/order-pdf.mjs` | 特力訂單 PDF：「訂貨單」查詢表單、讀結果頁那一列的瀏覽狀態和列印時間、偵察 `--query` 的參數 |
+| `lib/order-pdf.mjs` | 特力訂單 PDF：兩頁的查詢、讀結果頁那一列的瀏覽狀態和列印時間、送出打開 PDF 的請求、唯讀保護的檢查 |
+| `order-pdf-probe.mjs` | 特力訂單 PDF 第 2 步：點開指定的已開過的單，PDF 存在主機、比對列印時間和瀏覽狀態（`npm run order-pdf-probe`） |
 | `upload-receipts.mjs` | 簽收單第 4 步：ERP 簽收單上傳到特力（`npm run upload-receipts`，預設演練） |
 | `lib/receipts.mjs` | 簽收單：ERP 找要上傳的、判斷要不要傳、結果寫回 `order_delivery_receipts` |
 | `lib/receipt-image.mjs` | 簽收單圖片整理成 1000K 以內的 jpg（用 Chromium 壓縮，不另外裝套件） |
@@ -114,6 +116,7 @@ cd ~/fore-erp && git pull && cd testrite-bot && npm ci
 | `npm run recon -- --pages DeliveryPoReport.action --detail --query-po 1053334890` | 「廠送PO單」用「訂單進階查詢」查**一張指定的 PO**，按一次「查詢」，列出結果頁的上傳欄位和背後的程式。防護只多放行這一個查詢（送出內容帶「列印／上傳／刪除／更新」等字樣一律擋下），結果頁的按鈕、PO 連結都不按（Patrick 2026/12/16 同意） |
 | `npm run recon -- --pages DeliveryPoReport.action --detail --query-po 1053334965 --query-date 2026/10/08` | 同上，但查詢預設只查最近兩個月下的單；較早的單加上 `--query-date` 指定下單日期（起訖都填這一天） |
 | `npm run recon -- --pages PoReport.action,DeliveryPoReport.action --detail --query PoReport.action:1105707574:2026/10/24 --query DeliveryPoReport.action:1053334890:2026/08/30` | 特力訂單 PDF 第 1 步：「訂貨單」和「廠送PO單」各查**一張已經開過的 PO**（下單日期前後 15 天），各按一次「查詢」，列出那一列的下單日期、列印時間、瀏覽狀態，和「訂單編號」連結背後的程式。**連結不點**（打開 PDF 可能把單標成已開啟），還沒開過的單會提醒（Patrick 2026/12/21 同意） |
+| `npm run order-pdf-probe -- --open PoReport.action:1105707574:2026/10/24 --open DeliveryPoReport.action:1053334890:2026/08/30` | 特力訂單 PDF 第 2 步：**點開**這幾張單的 PDF（最多 3 張，每張一次）。先查一次記下列印時間和瀏覽狀態，瀏覽狀態不是 Y 就不點；送出和「訂單編號」連結一樣的請求（不開新視窗），PDF 存在 `output/order-pdfs/`（權限 600），再查一次比對。不寫 ERP、不推 Telegram（Patrick 2026/12/21 同意點開這兩張） |
 | `npm run upload-receipts` | 簽收單上傳**演練**：讀 ERP 要上傳的簽收單、下載並整理成 jpg、在特力查那張 PO 的那一列、判斷要不要傳。不選檔、不按「上傳附件」，不寫 ERP、不推 Telegram |
 | `npm run upload-receipts -- --po 1053334890` | 只演練這張 PO（不管 ERP 記錄的狀態） |
 | `TESTRITE_UPLOAD_ENABLED=1 npm run upload-receipts -- --upload --po 1053334890 --replace` | **真的上傳**這一張（`--replace`：特力上已有簽收單也重傳取代）。結果寫回 ERP、推 Telegram |
@@ -320,7 +323,9 @@ Patrick 2026/12 決定：店內訂貨單和廠送PO兩種都存、每張只留�
 再把 `#rptForm`（POST `DeliveryPoReport!openOnlineReport.action`，欄位 `poNo`）送過去。
 
 步驟（每一步都先給 Patrick 看結果）：
-1. **唯讀偵察**：兩頁各查一張已經開過的單，讀連結背後的程式、那一列的瀏覽狀態和列印時間。不點連結。
+1. **唯讀偵察**（2026/12/21 完成）：兩頁的「訂單編號」連結都是 `openOnlineReport(PO)`，「訂貨單」送到
+   `PoReport!openOnlineReport.action`。1105707574（訂貨單）和 1053334890（廠送PO）的瀏覽狀態都是 Y，
+   ERP 的訂單日期和特力的下單日期一樣。
 2. **點開一張已經開過的單**（要另外同意）：確認 PDF 怎麼來、點開後瀏覽狀態和列印時間會不會變。
 3. **ERP 存檔**：不公開的檔案空間＋一張表（只新增），訂單視窗加「特力訂單 PDF」區塊。用 PO 號存，ERP 之後才建的訂單填上 PO 就看得到。
 4. **fore-bot 抓 PDF**：只抓已經開過的單；記下每張單的瀏覽狀態，從開過變回未開啟（特力改過單）就等人開過再抓最新版。先演練。
