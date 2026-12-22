@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { startMockSite } from "./mock-site.mjs";
 import { withTestriteSession } from "../lib/session.mjs";
-import { OPEN_REPORT_POST, REPORT_SERVICE_DENY, REPORT_SERVICE_MAX, REPORT_SERVICE_POST, openReportChecks, pdfInfo, queryOrderPage } from "../lib/order-pdf.mjs";
+import { OPENER_REFRESH_DENY, OPENER_REFRESH_POST, OPEN_REPORT_POST, REPORT_SERVICE_DENY, REPORT_SERVICE_MAX, REPORT_SERVICE_POST, openReportChecks, pdfInfo, queryOrderPage } from "../lib/order-pdf.mjs";
 import { formatProbeReport, parseOpenSpecs, runOrderPdfProbe } from "../order-pdf-probe.mjs";
 
 const USER = "TLW000000";
@@ -52,6 +52,9 @@ test("openReportChecks：報表服務只在打開這張單的 PDF 之後放行�
   const send = () => service.check({ method: "POST", url: new URL("https://x/TLW/OnLineReportService.do"), body: "poNo=1105707574&format=pdf" });
   assert.ok(service.path.test("/TLW/OnLineReportService.do"));
   assert.ok(service.path.test("/TLW/jsp/common/OnLineReportService.do"));
+  assert.ok(service.path.test("/TLW/OnlineReportServlet"));
+  assert.ok(!service.path.test("/TLW/OnlineReportServlet/delete"));
+  assert.ok(!service.path.test("/TLW/ReportServlet"));
   assert.ok(!service.path.test("/TLW/OnLineReportService.do/delete"));
   assert.ok(!service.path.test("/TLW/ReportQueue.action"));
   assert.equal(REPORT_SERVICE_POST, service.path);
@@ -68,6 +71,13 @@ test("openReportChecks：報表服務只在打開這張單的 PDF 之後放行�
   assert.ok(REPORT_SERVICE_DENY.test("cmd=deleteReport"));
   assert.ok(REPORT_SERVICE_DENY.test("action=取消"));
   assert.ok(!REPORT_SERVICE_DENY.test("reportName=PO_REPORT&poNo=1105707574&format=pdf"));
+  // 新視窗叫結果頁重新整理：只放行 showList（重新查一次），像列印、更新的照樣擋下
+  assert.ok(OPENER_REFRESH_POST.test("/TLW/PoReport!showList.action"));
+  assert.ok(OPENER_REFRESH_POST.test("/TLW/DeliveryPoReport!showList.action"));
+  assert.ok(!OPENER_REFRESH_POST.test("/TLW/DeliveryPoReport!doPoUpdateDate.action"));
+  assert.ok(!OPENER_REFRESH_POST.test("/TLW/DeliveryPoReport!doDelete.action"));
+  assert.ok(OPENER_REFRESH_DENY.test("method:print=列印"));
+  assert.ok(!OPENER_REFRESH_DENY.test("isNewForm=N&startPoNo=1053334890&endPoNo=1053334890&dateType=orderDate"));
 });
 
 test("pdfInfo：頁數、產生工具、產生時間、SHA-256，不讀內文", () => {
@@ -107,46 +117,51 @@ test("點開兩張已經開過的單：照真實網站的中間網頁跑完拿�
     const report = await runOrderPdfProbe({ config: { user: USER, secret: SECRET, baseUrl: site.url }, specs, outputDir: dir, log: () => {}, wait: { idle: 3_000 } });
     const out = formatProbeReport(report);
 
-    // 送出的請求：登入、每張查詢 → 打開 PDF → 中間網頁自己送報表服務 → 再查一次
+    // 送出的請求：登入、每張查詢 → 打開 PDF → 中間網頁自己送報表服務 → 新視窗叫結果頁重新整理 → 再查一次
     assert.deepEqual(site.posts.slice(postsBefore), [
       "POST /auth/realms/partner/login-actions/authenticate",
       "POST /TLW/KeyClockLogin.action",
       "POST /TLW/PoReport.action",
       "POST /TLW/PoReport!openOnlineReport.action",
-      "POST /TLW/OnLineReportService.do",
+      "POST /TLW/OnlineReportServlet",
+      "POST /TLW/PoReport!showList.action",
       "POST /TLW/PoReport.action",
       "POST /TLW/DeliveryPoReport.action",
       "POST /TLW/DeliveryPoReport!openOnlineReport.action",
-      "POST /TLW/OnLineReportService.do",
+      "POST /TLW/OnlineReportServlet",
+      "POST /TLW/DeliveryPoReport!showList.action",
       "POST /TLW/DeliveryPoReport.action",
     ]);
     assert.deepEqual(site.openedReports, [
       { action: "PoReport!openOnlineReport.action", poNo: "1105707574", fields: ["poNo"] },
       { action: "DeliveryPoReport!openOnlineReport.action", poNo: "1053334890", fields: ["poNo"] },
     ]);
-    // 報表服務收到的是中間網頁自己的表單（程式沒有改內容）
+    // 報表服務收到的是中間網頁自己的參數（程式沒有改內容）
     assert.deepEqual(
-      site.reportServicePosts.map((f) => [f.poNo, f.format, f.ticket]),
+      site.reportServicePosts.map((f) => [f.service, f.init, f.userid, f.promptpdfName]),
       [
-        ["1105707574", "pdf", "SECRETTOKENVALUE"],
-        ["1053334890", "pdf", "SECRETTOKENVALUE"],
+        ["OnlineReportServlet", "pdf", USER, "PO_1105707574_王小明.pdf"],
+        ["OnlineReportServlet", "pdf", USER, "PO_1053334890_王小明.pdf"],
       ],
+    );
+    assert.deepEqual(
+      site.refreshes.map((r) => r.action),
+      ["PoReport!showList.action", "DeliveryPoReport!showList.action"],
     );
     assert.ok(site.poReportQueries.every((q) => q.isNewForm === "N" && q["method:print"] === undefined));
 
     assert.match(out, /▸ 1105707574（訂貨單）\n +特力查詢：「訂貨單」下單日期 2026\/10\/09 ～ 2026\/11\/08\n +點開前：下單日期 2026\/10\/24、列印時間 2026\/10\/24 16:40:03、瀏覽狀態 Y\n +新視窗：1 個（看完已關閉）/);
     assert.match(out, /請求：POST http:\/\/127\.0\.0\.1:\d+\/TLW\/PoReport!openOnlineReport\.action → 200 text\/html，1K\n/);
-    assert.match(out, /　框架：olrHead → jsp\/common\/OLRHead\.jsp、olrBody → jsp\/common\/Redirect\.jsp/);
+    assert.match(out, /　框架：head → \.\/jsp\/common\/OLRHead\.jsp、content → \.\/jsp\/common\/Redirect\.jsp/);
     assert.match(
       out,
-      /　表單 olrForm：POST OnLineReportService\.do，送到視窗 olrBody；欄位 reportName（hidden，文字 9 字）、poNo（hidden，這張 PO）、format（hidden，pdf）、ticket（hidden，文字 16 字）/,
+      /　表單 mainForm：POST OnLineReportService\.do；欄位 promptcurrentUser（hidden，文字 9 字）、init（hidden，pdf）、doAfterrun（hidden，Y）、report（hidden，文字 30 字）、userid（hidden，文字 9 字）、promptpdfName（hidden，文字 21 字）、saveAs（hidden，空白）/,
     );
-    assert.match(out, /　程式：onload: init\(\)\n +　程式：document\.olrForm\.submit\(\);/);
-    assert.match(out, /請求：GET http:\/\/127\.0\.0\.1:\d+\/TLW\/jsp\/common\/OLRHead\.jsp → 200 text\/html，1K/);
-    assert.match(out, /請求：POST http:\/\/127\.0\.0\.1:\d+\/TLW\/OnLineReportService\.do → 200 application\/pdf，1K，是 PDF ✅/);
+    assert.match(out, /請求：GET http:\/\/127\.0\.0\.1:\d+\/TLW\/jsp\/common\/Redirect\.jsp → 200 text\/html，1K\n +　網頁標題「（沒有）」\n +　表單 pdfForm：POST \/TLW\/OnlineReportServlet，送到視窗 _top；欄位 （沒有）\n +　程式：onload: openPDF\(\)\n +　程式：pdfForm\.submit\(\);/);
+    assert.match(out, /請求：POST http:\/\/127\.0\.0\.1:\d+\/TLW\/OnlineReportServlet → 200 application\/pdf，1K，是 PDF ✅/);
     assert.match(out, /PDF（從回應拿到）：2 頁，1K，產生工具 JasperReports Library version 6\.20\.0，產生時間 2026\/12\/21 15:00:00，SHA-256 [0-9a-f]{12}/);
-    assert.match(out, /點開後：列印時間 2026\/10\/24 16:40:03 → 2026\/12\/21 15:01:00（變了）、瀏覽狀態 Y（沒變）/);
-    assert.match(out, /▸ 1053334890（廠送PO單）(?:\n.*)*?\n +點開後：列印時間 2026\/12\/01 15:02:11 → 2026\/12\/21 15:02:00（變了）、瀏覽狀態 Y（沒變）、驗收狀態 待出貨（沒變）/);
+    assert.match(out, /點開後：列印時間 2026\/10\/24 16:40:03 → 2026\/12\/22 09:01:00（變了）、瀏覽狀態 Y（沒變）/);
+    assert.match(out, /▸ 1053334890（廠送PO單）(?:\n.*)*?\n +點開後：列印時間 2026\/12\/01 15:02:11 → 2026\/12\/22 09:02:00（變了）、瀏覽狀態 Y（沒變）、驗收狀態 待出貨（沒變）/);
     assert.equal((out.match(/結果：✅ 拿到 PDF/g) || []).length, 2);
 
     // PDF 存在輸出資料夾，權限 600，內容就是特力回的 PDF
@@ -161,9 +176,10 @@ test("點開兩張已經開過的單：照真實網站的中間網頁跑完拿�
 
     assert.match(out, /== 唯讀保護 ==\n沒有擋下任何請求 ✅/);
     assert.match(out, /放行的請求：POST http:\/\/127\.0\.0\.1:\d+\/TLW\/PoReport!openOnlineReport\.action（送出欄位：poNo）/);
-    assert.match(out, /放行的請求：POST http:\/\/127\.0\.0\.1:\d+\/TLW\/OnLineReportService\.do（送出欄位：reportName, poNo, format, ticket）/);
-    // 網頁文字（客人資料）、欄位值（票）、PO 號以外的資料都不印
-    assert.doesNotMatch(out, /王小明|0912345678|SECRETTOKENVALUE|報表產生中|嘉義店|台北內湖店|TLW000000|poNo=/);
+    assert.match(out, /放行的請求：POST http:\/\/127\.0\.0\.1:\d+\/TLW\/OnlineReportServlet（送出欄位：promptcurrentUser, init, doAfterrun, report, userid, promptpdfName, saveAs）/);
+    assert.match(out, /放行的請求：POST http:\/\/127\.0\.0\.1:\d+\/TLW\/DeliveryPoReport!showList\.action（送出欄位：isNewForm, startPoNo/);
+    // 網頁文字（客人資料）、欄位值（帳號、檔名）、下載的檔名都不印
+    assert.doesNotMatch(out, /王小明|0912345678|報表產生中|嘉義店|台北內湖店|TLW000000|PoReport\.jasper|poNo=|report\.pdf/);
     assert.doesNotMatch(out, /其他狀況/);
   });
 });
@@ -173,12 +189,13 @@ test("報表服務沒有回 PDF：列出新視窗的請求，照樣再查一次�
     const specs = parseOpenSpecs(["PoReport.action:1105707574:2026/10/24"]);
     const report = await runOrderPdfProbe({ config: { user: USER, secret: SECRET, baseUrl: site.url }, specs, outputDir: dir, log: () => {}, wait: { idle: 2_000 } });
     const out = formatProbeReport(report);
-    assert.match(out, /請求：POST http:\/\/127\.0\.0\.1:\d+\/TLW\/OnLineReportService\.do → 200 text\/html，1K\n +　網頁標題「報表」/);
-    assert.match(out, /　表單 olrForm：.*format（hidden，空白）/);
-    assert.match(out, /點開後：列印時間 2026\/10\/24 16:40:03 → 2026\/12\/21 15:01:00（變了）、瀏覽狀態 Y（沒變）\n +結果：❌ 沒有拿到 PDF/);
+    assert.match(out, /請求：POST http:\/\/127\.0\.0\.1:\d+\/TLW\/OnlineReportServlet → 200 text\/html，1K\n +　網頁標題「報表」/);
+    assert.match(out, /　表單 mainForm：.*init（hidden，空白）/);
+    // 真實網站：打開 PDF 這一步不改列印時間（2026/12/22 實測）
+    assert.match(out, /點開後：列印時間 2026\/10\/24 16:40:03（沒變）、瀏覽狀態 Y（沒變）\n +結果：❌ 沒有拿到 PDF/);
     assert.deepEqual(fs.readdirSync(dir), []);
     assert.equal(site.openedReports.length, 1);
-    assert.equal(site.reportServicePosts.length, 1);
+    assert.deepEqual(site.reportServicePosts.map((f) => f.service), ["OnlineReportServlet"]);
     assert.match(out, /沒有擋下任何請求 ✅/);
   });
 });

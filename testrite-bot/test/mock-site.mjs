@@ -116,28 +116,64 @@ function mockOrderPdf(po) {
 }
 
 /**
- * 打開訂單 PDF 後回來的中間網頁（照真實網站的樣子：兩個表單送到 OnLineReportService.do、兩個框架
- * OLRHead.jsp 和 Redirect.jsp，載入後自動送出產生 PDF 的表單）。網頁裡有客人資料和一次性的票，報告不能印出來。
+ * 打開訂單 PDF 後回來的中間網頁，照真實網站的樣子（2026/12/22 實測）：mainForm（POST OnLineReportService.do，
+ * 報表參數）、fbutton，框架 head → OLRHead.jsp、content → Redirect.jsp。Redirect.jsp 載入後把 mainForm 的
+ * 參數抄到 pdfForm，POST 到 /TLW/OnlineReportServlet（target=_top，整個新視窗換成 PDF），再叫開它的結果頁重新整理。
+ * 網頁裡有客人資料、帳號，報告不能印出來。init 不是 pdf 時報表服務回網頁（模擬拿不到 PDF）。
  */
-function onlineReportPage(po, { format = "pdf" } = {}) {
-  return `<html><head><title></title>
-<script>
-function init() {
-    document.olrForm.submit();
-}
-</script></head>
-<body onload="init()">
-<form name="headForm" method="post" action="OnLineReportService.do" target="olrHead"><input type="hidden" name="poNo" value="${po}"><input type="hidden" name="format" value=""></form>
-<form name="olrForm" method="post" action="OnLineReportService.do" target="olrBody"><input type="hidden" name="reportName" value="PO_REPORT"><input type="hidden" name="poNo" value="${po}"><input type="hidden" name="format" value="${format}"><input type="hidden" name="ticket" value="SECRETTOKENVALUE"></form>
+function onlineReportPage(po, { user, init = "pdf" }) {
+  return `<html><head><title></title></head>
+<body>
+<form name="mainForm" method="post" action="OnLineReportService.do">
+<input type="hidden" name="promptcurrentUser" value="${user}">
+<input type="hidden" name="init" value="${init}">
+<input type="hidden" name="doAfterrun" value="Y">
+<input type="hidden" name="report" value="/report/tlw/po/PoReport.jasper">
+<input type="hidden" name="userid" value="${user}">
+<input type="hidden" name="promptpdfName" value="PO_${po}_王小明.pdf">
+<input type="hidden" name="saveAs" value="">
+</form>
+<form name="fbutton" method="post" action="OnLineReportService.do"><input type="hidden" name="close" value=""></form>
 <div>客戶 王小明 0912345678</div>
-<iframe name="olrHead" src="jsp/common/OLRHead.jsp"></iframe>
-<iframe name="olrBody" src="jsp/common/Redirect.jsp"></iframe>
+<iframe name="head" src="./jsp/common/OLRHead.jsp"></iframe>
+<iframe name="content" src="./jsp/common/Redirect.jsp"></iframe>
 </body></html>`;
 }
 
+const OLR_HEAD_JSP = `<html><head><title></title><script>
+function openPDF() {
+    for (var i = 0; i < buttonForm.children.length; i++) {
+        if (buttonForm.children[i].name == "promptinit_format") {
+            buttonForm.target = 'content';
+            buttonForm.submit();
+        }
+    }
+}
+</script></head><body onload="openPDF()"><form name="buttonForm" method="post" action="/TLW/OnLineReportService.do"></form></body></html>`;
+
+const REDIRECT_JSP = `<html><head><title></title><script>
+function openPDF() {
+    var src = top.document.mainForm;
+    for (var i = 0; i < src.elements.length; i++) {
+        var e = document.createElement("input");
+        e.type = "hidden"; e.name = src.elements[i].name; e.value = src.elements[i].value;
+        pdfForm.appendChild(e);
+    }
+    pdfForm.submit();
+    if (top.opener && top.opener.refreshForm) {
+        top.opener.refreshForm.submit();
+    }
+}
+</script></head><body onload="openPDF()"><form name="pdfForm" method="post" action="/TLW/OnlineReportServlet" target="_top"></form>報表產生中，請稍候…</body></html>`;
+
 /** 打開訂單 PDF 的函式（兩頁一樣：開 onLineReport 視窗，把 #rptForm 送過去）和表單 */
-function onlineReportScript(action) {
-  return `<form id="rptForm" name="rptForm" method="post" action="${action}!openOnlineReport.action" target="onLineReport"><input type="hidden" name="poNo"></form>
+function onlineReportScript(action, form = {}) {
+  // 重新整理結果頁用的表單（真實網站有；打開 PDF 的新視窗會叫它重新查一次）
+  const keep = ["isNewForm", "startPoNo", "endPoNo", "dateType", "startDate", "endDate"];
+  const hidden = keep.map((k) => `<input type="hidden" name="${k}" value="${form[k] ?? ""}">`).join("");
+  return `<form id="refreshForm" name="refreshForm" method="post" action="${action}!showList.action">${hidden}</form>
+<form id="vlRefreshForm" name="vlRefreshForm" method="post"></form>
+<form id="rptForm" name="rptForm" method="post" action="${action}!openOnlineReport.action" target="onLineReport"><input type="hidden" name="poNo"></form>
 <script>
 function openOnlineReport(primarykey) {
     window.open('', 'onLineReport', 'resizable=yes,scrollbars=yes,height=800,width=600');
@@ -176,7 +212,7 @@ ${rows.length ? rows.map(tr).join("\n") : `<tr><td colspan="8">查無資料</td>
 </table>
 <input type="submit" name="method:print" value="列印"><input type="submit" name="method:back" value="回上頁">
 </form>
-${onlineReportScript("PoReport")}
+${onlineReportScript("PoReport", form)}
 </body></html>`;
 }
 
@@ -324,7 +360,7 @@ function doDownload(seq) { document.fileUploadForm.submit(); }
 function doDelete(seq) { if (confirm('確定刪除？')) { location.href = 'DeliveryPoReport!doDelete.action?seq=' + seq; } }
 setInterval("checkWorkList()", 500);
 </script>
-${onlineReportScript("DeliveryPoReport")}
+${onlineReportScript("DeliveryPoReport", form)}
 </body></html>`;
 }
 
@@ -638,8 +674,8 @@ export async function startMockSite({
   processFails = false,
   // 廠送PO單：下單日期區間超過幾天就回空的（真實網站 2 個月可以、12 個月回空的）
   deliveryMaxRangeDays = 62,
-  // 打開訂單 PDF：olr＝像真實網站（2026/12/21 實測），回中間網頁，網頁載入後把表單送到 OnLineReportService.do
-  // 產生 PDF；olr-nopdf＝同上，但報表服務回的是網頁（沒有 PDF）；pdf＝直接回 PDF；
+  // 打開訂單 PDF：olr＝像真實網站（2026/12/22 實測），回中間網頁，Redirect.jsp 載入後把表單送到
+  // OnlineReportServlet 產生 PDF；olr-nopdf＝同上，但報表服務回的是網頁（沒有 PDF）；pdf＝直接回 PDF；
   // html＝回一個網頁，PDF 在內嵌的 iframe 裡（另一個 GET）
   onlineReportMode = "olr",
 }) {
@@ -654,8 +690,12 @@ export async function startMockSite({
   const poReportQueries = [];
   // 打開訂單 PDF（點「訂單編號」連結）：偵察不該發生；發生的話照真實網站把瀏覽狀態改成 Y
   const openedReports = [];
-  // 報表服務（OnLineReportService.do）收到的表單
+  // 報表服務（OnLineReportService.do、OnlineReportServlet）收到的表單：{ service, ...欄位 }
   const reportServicePosts = [];
+  // 結果頁被打開 PDF 的新視窗叫去重新整理（XXX!showList.action）
+  const refreshes = [];
+  // olr：OnlineReportServlet 產生的是最後一次打開的那張單（真實網站的參數裡沒有 PO 號）
+  let lastOpenedPo = null;
   const storePos = structuredClone(STORE_POS);
   // 廠送PO單：這個模擬站自己的資料（上傳後會變），收到的檔案、「上傳附件」
   const deliveryPos = structuredClone(DELIVERY_POS);
@@ -803,9 +843,12 @@ export async function startMockSite({
         return readForm((form) => {
           openedReports.push({ action, poNo: form.poNo, fields: Object.keys(form) });
           const row = [...storePos, ...deliveryPos].find((r) => r.po === form.poNo);
+          // 真實網站：打開 PDF 這一步不會改列印時間（2026/12/22 實測），產生 PDF（OnlineReportServlet）才算
+          if (onlineReportMode === "olr" || onlineReportMode === "olr-nopdf") {
+            lastOpenedPo = form.poNo;
+            return html(200, onlineReportPage(form.poNo, { user, init: onlineReportMode === "olr" ? "pdf" : "" }));
+          }
           if (row) Object.assign(row, { viewed: "Y", printedAt: `2026/12/21 15:0${openedReports.length}:00` });
-          if (onlineReportMode === "olr") return html(200, onlineReportPage(form.poNo));
-          if (onlineReportMode === "olr-nopdf") return html(200, onlineReportPage(form.poNo, { format: "" }));
           if (onlineReportMode === "html") {
             return html(200, `<html><head><title>訂單列印</title></head><body>客戶 王小明 0912345678
 <iframe src="/TLW/report/viewPdf.action?poNo=${form.poNo}&token=SECRETTOKENVALUE"></iframe></body></html>`);
@@ -814,20 +857,28 @@ export async function startMockSite({
           return res.end(mockOrderPdf(form.poNo));
         });
       }
-      if (action === "OnLineReportService.do" && req.method === "POST") {
+      if ((action === "OnLineReportService.do" || action === "OnlineReportServlet") && req.method === "POST") {
         return readForm((form) => {
-          reportServicePosts.push(form);
-          if (form.format !== "pdf") return html(200, "<html><head><title>報表</title></head><body>報表工具列</body></html>");
-          res.writeHead(200, { "Content-Type": "application/pdf", "Content-Disposition": `inline; filename="${form.poNo}.pdf"` });
-          return res.end(mockOrderPdf(form.poNo));
+          reportServicePosts.push({ service: action, ...form });
+          if (action !== "OnlineReportServlet" || form.init !== "pdf" || !lastOpenedPo) {
+            return html(200, "<html><head><title>報表</title></head><body>報表工具列</body></html>");
+          }
+          const row = [...storePos, ...deliveryPos].find((r) => r.po === lastOpenedPo);
+          const done = reportServicePosts.filter((p) => p.service === "OnlineReportServlet" && p.init === "pdf").length;
+          if (row) Object.assign(row, { viewed: "Y", printedAt: `2026/12/22 09:0${done}:00` });
+          res.writeHead(200, { "Content-Type": "application/pdf", "Content-Disposition": 'inline; filename="report.pdf"' });
+          return res.end(mockOrderPdf(lastOpenedPo));
         });
       }
-      if (url.pathname === "/TLW/jsp/common/OLRHead.jsp" && req.method === "GET") {
-        return html(200, `<html><head><title></title><script>function doExport(f){ parent.document.headForm.format.value=f; parent.document.headForm.submit(); }</script></head><body><input type="button" value="匯出 Excel" onclick="doExport('xls')"></body></html>`);
+      if (/^(PoReport|DeliveryPoReport)!showList\.action$/.test(action) && req.method === "POST") {
+        return readForm((form) => {
+          refreshes.push({ action, fields: Object.keys(form) });
+          if (action.startsWith("PoReport")) return html(200, poReportResults(form, storePos));
+          return html(200, deliveryPoResults(form, deliveryPos, { maxRangeDays: deliveryMaxRangeDays }));
+        });
       }
-      if (url.pathname === "/TLW/jsp/common/Redirect.jsp" && req.method === "GET") {
-        return html(200, "<html><head><title></title></head><body>報表產生中，請稍候…</body></html>");
-      }
+      if (url.pathname === "/TLW/jsp/common/OLRHead.jsp" && req.method === "GET") return html(200, OLR_HEAD_JSP);
+      if (url.pathname === "/TLW/jsp/common/Redirect.jsp" && req.method === "GET") return html(200, REDIRECT_JSP);
       if (action === "viewPdf.action" && req.method === "GET") {
         res.writeHead(200, { "Content-Type": "application/pdf" });
         return res.end(mockOrderPdf(url.searchParams.get("poNo")));
@@ -889,6 +940,7 @@ export async function startMockSite({
     poReportQueries,
     openedReports,
     reportServicePosts,
+    refreshes,
     storePos,
     deliveryPos,
     uploads,

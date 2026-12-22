@@ -206,19 +206,26 @@ export const rowValue = (row, label) => (row?.cells || []).find((c) => c.label =
 export const isViewed = (row) => /^(Y|是|已)/i.test(rowValue(row, "瀏覽狀態") || "");
 
 /**
- * 特力的線上報表服務：打開 PDF 的請求（openOnlineReport.action）回來的是一個中間網頁，
- * 網頁裡的表單再 POST 到 OnLineReportService.do 產生 PDF（2026/12/21 第 2 步實測）。
+ * 特力的線上報表服務：打開 PDF 的請求（openOnlineReport.action）回來的是一個中間網頁（框架 OLRHead.jsp、
+ * Redirect.jsp，表單 mainForm POST 到 OnLineReportService.do），Redirect.jsp 載入後把 pdfForm
+ * POST 到 /TLW/OnlineReportServlet（整個新視窗換成 PDF）（2026/12/21、12/22 第 2 步實測）。
  */
-export const REPORT_SERVICE_POST = /^\/TLW\/(?:[\w-]+\/)*OnLineReportService\.do$/;
+export const REPORT_SERVICE_POST = /^\/TLW\/(?:[\w-]+\/)*(?:OnLineReportService\.do|OnlineReportServlet)$/;
+/**
+ * 打開 PDF 的新視窗會叫開它的結果頁重新整理（Redirect.jsp：top.opener.refreshForm.submit()，
+ * refreshForm 送到 XXX!showList.action，只是重新查一次）。送出內容像列印、上傳、刪除、更新的照樣擋下。
+ */
+export const OPENER_REFRESH_POST = /^\/TLW\/(?:PoReport|DeliveryPoReport)!showList\.action$/;
+export const OPENER_REFRESH_DENY = DELIVERY_PO_QUERY_DENY;
 /** 報表服務的請求裡，送出內容像刪除、取消的照樣擋下 */
 export const REPORT_SERVICE_DENY = /delete|刪除|cancel|取消|remove/i;
-/** 打開一張單的 PDF 時，報表服務最多放行幾次（中間網頁有兩個表單） */
+/** 打開一張單的 PDF 時，報表服務最多放行幾次（OnLineReportService.do 和 OnlineReportServlet 合計） */
 export const REPORT_SERVICE_MAX = 3;
 
 /**
  * 唯讀保護的額外檢查：
  * - 打開 PDF（openOnlineReport）只准送現在處理的那一頁、那張 PO，只有 poNo 一個欄位，每張一次。
- * - 報表服務（OnLineReportService.do）只在打開這張單的 PDF 時放行，每張最多 REPORT_SERVICE_MAX 次。
+ * - 報表服務（OnLineReportService.do、OnlineReportServlet）只在打開這張單的 PDF 時放行，每張最多 REPORT_SERVICE_MAX 次。
  * getTarget：() => { action, po } | null；opened：Map(PO → 次數)、reports：Map(PO → 次數)，檢查通過才加一。
  */
 export function openReportChecks(getTarget, opened = new Map(), reports = new Map()) {

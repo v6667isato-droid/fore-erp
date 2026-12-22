@@ -26,7 +26,8 @@
 - **訂單 PDF 不能動到「未開啟」：** 新訂單在特力是「未開啟」，Patrick 他們靠這個發現新單和改過的單。
   點「訂單編號」連結打開 PDF 很可能會把單標成已開啟，所以程式不點還沒開過的單；要點開任何 PDF 都要先經過 Patrick 同意。
   第 2 步（`order-pdf-probe.mjs`）只准打開 `--open` 指定的單，每張一次，唯讀保護會檢查 PO 號和頁面；
-  打開後中間網頁送到報表服務（`OnLineReportService.do`）的請求，只在打開那張單時放行，每張最多 3 次。
+  打開後中間網頁送到報表服務（`OnLineReportService.do`、`OnlineReportServlet`）的請求，只在打開那張單時放行，
+  每張最多 3 次；新視窗叫結果頁重新查一次（`XXX!showList.action`）也放行，送出內容像列印、更新、刪除的照樣擋。
 - **ERP 金鑰也只在主機上：** `SUPABASE_SERVICE_ROLE_KEY`（可以讀寫整個 ERP）和 `TELEGRAM_BOT_TOKEN`
   一樣只放在 fore-bot 的 `.env`，錯誤訊息和 log 都不會印出來。
 
@@ -331,6 +332,9 @@ Patrick 2026/12 決定：店內訂貨單和廠送PO兩種都存、每張只留�
    2026/12/21 第一次：`openOnlineReport.action` 回的是一個中間網頁（框架 `jsp/common/OLRHead.jsp`、
    `jsp/common/Redirect.jsp`，兩個表單 POST 到 `OnLineReportService.do`），PDF 由報表服務產生，直接送請求拿不到。
    改成和真人點連結一樣讓新視窗自己跑完；新視窗的請求由唯讀保護代送（`inspect`），PDF 才不會被瀏覽器內建的檢視器接走。
+   2026/12/22 第二次（1105707574）：中間網頁的 `Redirect.jsp` 載入後把 `pdfForm` POST 到 `/TLW/OnlineReportServlet`
+   （整個新視窗換成 PDF），再叫開它的結果頁重新整理（`refreshForm`、`vlRefreshForm`）；這個網址還沒放行，被唯讀保護擋下，
+   沒有拿到 PDF。**只呼叫 `openOnlineReport.action` 不會改列印時間**（前後都是 2026/10/24 14:13:57）。
 3. **ERP 存檔**：不公開的檔案空間＋一張表（只新增），訂單視窗加「特力訂單 PDF」區塊。用 PO 號存，ERP 之後才建的訂單填上 PO 就看得到。
 4. **fore-bot 抓 PDF**：只抓已經開過的單；記下每張單的瀏覽狀態，從開過變回未開啟（特力改過單）就等人開過再抓最新版。先演練。
 5. **補存舊訂單**：先列清單和數量，同意後分批跑。之後接在每日檢查後面每天更新。

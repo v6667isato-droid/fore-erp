@@ -6,8 +6,8 @@
 // 新視窗、送出 poNo）→ 讓新視窗自己跑完（2026/12/21 實測：先回一個中間網頁，網頁再送到 OnLineReportService.do
 // 產生 PDF）→ 列出新視窗的每個請求和中間網頁的結構（表單、欄位名稱、框架，不印網頁文字）→ PDF 存在這台主機的
 // output/order-pdfs/（權限 600，不進 git，不上傳到別的地方）→ 不管有沒有拿到 PDF，都再查一次，比對兩欄。
-// 唯讀保護只放行查詢、指定的這幾張 PO 的打開 PDF（每張一次）、和打開時的報表服務（每張最多 3 次）；
-// 不寫 ERP、不推 Telegram。
+// 唯讀保護只放行查詢、指定的這幾張 PO 的打開 PDF（每張一次）、打開時的報表服務（OnLineReportService.do、
+// OnlineReportServlet，每張最多 3 次）、和新視窗叫結果頁重新查一次（XXX!showList.action）；不寫 ERP、不推 Telegram。
 //
 // 用法：npm run order-pdf-probe -- --open PoReport.action:1105707574:2026/10/24 --open DeliveryPoReport.action:1053334890:2026/08/30
 //       （Patrick 2026/12/21 同意點開這兩張，都已經開過）
@@ -20,6 +20,8 @@ import { withTestriteSession } from "./lib/session.mjs";
 import { redactText, stripUrl } from "./lib/redact.mjs";
 import { maskDetail } from "./lib/recon-detail.mjs";
 import {
+  OPENER_REFRESH_DENY,
+  OPENER_REFRESH_POST,
   OPEN_REPORT_POST,
   QUERY_PAGES,
   REPORT_SERVICE_DENY,
@@ -254,7 +256,11 @@ export function formatEvent(entry, { user } = {}) {
   const size = entry.size === null ? "" : `，${kb(entry.size)}`;
   const pdf = entry.isPdf ? "，是 PDF ✅" : "";
   const note = entry.note ? `（${entry.note}）` : "";
-  if (entry.download) return [`下載：${stripUrl(entry.url)}，檔名 ${maskDetail(entry.name, { user }) || "（沒有）"}${size}${pdf}${note}`];
+  // 檔名可能有客人姓名，只列副檔名
+  if (entry.download) {
+    const ext = (/\.([A-Za-z0-9]{1,5})$/.exec(entry.name || "") || [])[1];
+    return [`下載：${stripUrl(entry.url)}，檔名${ext ? `是 .${ext.toLowerCase()} 檔` : "沒有副檔名"}${size}${pdf}${note}`];
+  }
   const out = [`請求：${entry.method} ${stripUrl(entry.url)} → ${entry.status} ${entry.type || "（沒寫類型）"}${size}${pdf}${note}`];
   const html = entry.html;
   if (!html) return out;
@@ -284,10 +290,11 @@ export async function runOrderPdfProbe({ config, specs, outputDir, log = progres
   const opened = new Map();
   const reports = new Map();
   const actions = [...new Set(specs.map((s) => s.action))];
-  const allowPosts = [...actions.map((action) => QUERY_PAGES[action].post), OPEN_REPORT_POST, REPORT_SERVICE_POST];
+  const allowPosts = [...actions.map((action) => QUERY_PAGES[action].post), OPEN_REPORT_POST, REPORT_SERVICE_POST, OPENER_REFRESH_POST];
   const denyRules = [
     ...actions.map((action) => ({ path: QUERY_PAGES[action].post, body: QUERY_PAGES[action].deny })),
     { path: REPORT_SERVICE_POST, body: REPORT_SERVICE_DENY },
+    { path: OPENER_REFRESH_POST, body: OPENER_REFRESH_DENY },
   ];
 
   await withTestriteSession(
