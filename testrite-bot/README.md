@@ -328,13 +328,21 @@ Patrick 2026/12 決定：店內訂貨單和廠送PO兩種都存、每張只留�
 1. **唯讀偵察**（2026/12/21 完成）：兩頁的「訂單編號」連結都是 `openOnlineReport(PO)`，「訂貨單」送到
    `PoReport!openOnlineReport.action`。1105707574（訂貨單）和 1053334890（廠送PO）的瀏覽狀態都是 Y，
    ERP 的訂單日期和特力的下單日期一樣。
-2. **點開一張已經開過的單**（要另外同意）：確認 PDF 怎麼來、點開後瀏覽狀態和列印時間會不會變。
+2. **點開一張已經開過的單**（2026/12/24 完成）：確認 PDF 怎麼來、點開後瀏覽狀態和列印時間會不會變。
    2026/12/21 第一次：`openOnlineReport.action` 回的是一個中間網頁（框架 `jsp/common/OLRHead.jsp`、
    `jsp/common/Redirect.jsp`，兩個表單 POST 到 `OnLineReportService.do`），PDF 由報表服務產生，直接送請求拿不到。
    改成和真人點連結一樣讓新視窗自己跑完；新視窗的請求由唯讀保護代送（`inspect`），PDF 才不會被瀏覽器內建的檢視器接走。
    2026/12/22 第二次（1105707574）：中間網頁的 `Redirect.jsp` 載入後把 `pdfForm` POST 到 `/TLW/OnlineReportServlet`
    （整個新視窗換成 PDF），再叫開它的結果頁重新整理（`refreshForm`、`vlRefreshForm`）；這個網址還沒放行，被唯讀保護擋下，
    沒有拿到 PDF。**只呼叫 `openOnlineReport.action` 不會改列印時間**（前後都是 2026/10/24 14:13:57）。
+   2026/12/24 第三次（放行 `OnlineReportServlet` 後）：兩張都拿到 PDF，唯讀保護沒有擋下任何請求。
+   - PDF 是 `POST /TLW/OnlineReportServlet` 直接回 `application/pdf`，欄位就是中間網頁 `mainForm` 的參數
+     （`report`、`init=pdf`、`userid`、`promptpdfName`…）；`OnLineReportService.do` 從來沒有被送過。
+   - 1105707574（訂貨單）1 頁 113K；1053334890（廠送PO）2 頁 125K。產生工具 i-net Crystal-Clear 6.5.49，
+     PDF 裡的產生時間固定是 2008/08/20（報表範本的時間），**不能用來判斷版本**，要用 SHA-256 比對。
+   - **已經開過的單再點開，列印時間、瀏覽狀態、驗收狀態都不會變**，所以 fore-bot 可以重複抓已開過的單。
+     還沒開過的單點開會不會變成 Y 沒有測（也不會測：程式不點還沒開過的單）。
+   - 新視窗拿到 PDF 就換頁了，`Redirect.jsp` 後面叫結果頁重新整理的兩行沒有執行。
 3. **ERP 存檔**：不公開的檔案空間＋一張表（只新增），訂單視窗加「特力訂單 PDF」區塊。用 PO 號存，ERP 之後才建的訂單填上 PO 就看得到。
 4. **fore-bot 抓 PDF**：只抓已經開過的單；記下每張單的瀏覽狀態，從開過變回未開啟（特力改過單）就等人開過再抓最新版。先演練。
 5. **補存舊訂單**：先列清單和數量，同意後分批跑。之後接在每日檢查後面每天更新。
