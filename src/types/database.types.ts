@@ -1006,6 +1006,38 @@ export type Database = {
           },
         ]
       }
+      employee_private_info: {
+        Row: {
+          birth_date: string | null
+          created_at: string
+          employee_id: string
+          national_id: string | null
+          updated_at: string
+        }
+        Insert: {
+          birth_date?: string | null
+          created_at?: string
+          employee_id: string
+          national_id?: string | null
+          updated_at?: string
+        }
+        Update: {
+          birth_date?: string | null
+          created_at?: string
+          employee_id?: string
+          national_id?: string | null
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "employee_private_info_employee_id_fkey"
+            columns: ["employee_id"]
+            isOneToOne: true
+            referencedRelation: "employees"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       employees: {
         Row: {
           annual_leave_remaining: number | null
