@@ -107,9 +107,98 @@ export function createErpClient({ url, key, fetchImpl = fetch, retryWaits = RETR
     return out;
   }
 
+  /** 從 Storage 下載檔案（private bucket 也可以，service role 有權限），回傳 Buffer */
+  async function download(bucket, objectPath) {
+    const encoded = String(objectPath).split("/").map(encodeURIComponent).join("/");
+    const target = `${url.replace(/\/+$/, "")}/storage/v1/object/${encodeURIComponent(bucket)}/${encoded}`;
+    let res;
+    let body;
+    try {
+      res = await fetchImpl(target, { headers: { apikey: key, ...(headers.Authorization ? { Authorization: headers.Authorization } : {}) }, signal: AbortSignal.timeout(60_000) });
+      body = Buffer.from(await res.arrayBuffer());
+    } catch (error) {
+      throw new ErpError(`ERP 檔案下載連不上（${bucket}）：${hide(error.cause?.code || error.message)}`, true);
+    }
+    if (!res.ok) {
+      let detail = body.toString("utf8");
+      try {
+        const json = JSON.parse(detail);
+        detail = [json.message, json.error].filter(Boolean).join("；");
+      } catch {
+        // 不是 JSON 就用原文
+      }
+      throw new ErpError(`ERP 檔案下載失敗（${bucket}，HTTP ${res.status}）：${hide(detail).slice(0, 200)}`, res.status >= 500 || res.status === 429);
+    }
+    return body;
+  }
+
+  const storageHeaders = () => ({ apikey: key, ...(headers.Authorization ? { Authorization: headers.Authorization } : {}) });
+
+  async function storageError(res, what, bucket) {
+    let detail = "";
+    try {
+      detail = await res.text();
+      const json = JSON.parse(detail);
+      detail = [json.message, json.error].filter(Boolean).join("；");
+    } catch {
+      // 不是 JSON 就用原文
+    }
+    return new ErpError(`ERP 檔案${what}失敗（${bucket}，HTTP ${res.status}）：${hide(detail).slice(0, 200)}`, res.status >= 500 || res.status === 429);
+  }
+
+  /**
+   * 上傳檔案到 Storage（service role 不受 bucket 的 RLS 限制）。同一路徑已有檔案時覆蓋（x-upsert）。
+   * 寫入不重試，失敗就丟錯，由呼叫端決定要不要清掉。
+   */
+  async function upload(bucket, objectPath, body, { contentType = "application/octet-stream" } = {}) {
+    const encoded = String(objectPath).split("/").map(encodeURIComponent).join("/");
+    const target = `${url.replace(/\/+$/, "")}/storage/v1/object/${encodeURIComponent(bucket)}/${encoded}`;
+    let res;
+    try {
+      res = await fetchImpl(target, {
+        method: "POST",
+        headers: { ...storageHeaders(), "Content-Type": contentType, "x-upsert": "true", "cache-control": "3600" },
+        body,
+        signal: AbortSignal.timeout(120_000),
+      });
+    } catch (error) {
+      throw new ErpError(`ERP 檔案上傳連不上（${bucket}）：${hide(error.cause?.code || error.message)}`, true);
+    }
+    if (!res.ok) throw await storageError(res, "上傳", bucket);
+    await res.text().catch(() => "");
+  }
+
+  /** 刪掉 Storage 裡的檔案；回傳真的刪掉的路徑 */
+  async function removeObjects(bucket, objectPaths) {
+    if (!objectPaths.length) return [];
+    const target = `${url.replace(/\/+$/, "")}/storage/v1/object/${encodeURIComponent(bucket)}`;
+    let res;
+    try {
+      res = await fetchImpl(target, {
+        method: "DELETE",
+        headers: { ...storageHeaders(), "Content-Type": "application/json" },
+        body: JSON.stringify({ prefixes: objectPaths }),
+        signal: AbortSignal.timeout(30_000),
+      });
+    } catch (error) {
+      throw new ErpError(`ERP 檔案刪除連不上（${bucket}）：${hide(error.cause?.code || error.message)}`, true);
+    }
+    if (!res.ok) throw await storageError(res, "刪除", bucket);
+    const text = await res.text().catch(() => "");
+    try {
+      const rows = JSON.parse(text);
+      return Array.isArray(rows) ? rows.map((r) => r.name).filter(Boolean) : [];
+    } catch {
+      return [];
+    }
+  }
+
   return {
     selectAll,
     selectIn,
+    download,
+    upload,
+    removeObjects,
     insert: (table, rows) => request("POST", table, { body: rows, prefer: "return=representation" }),
     update: (table, query, patch) => request("PATCH", table, { query, body: patch, prefer: "return=representation" }),
     remove: (table, query) => request("DELETE", table, { query, prefer: "return=representation" }),

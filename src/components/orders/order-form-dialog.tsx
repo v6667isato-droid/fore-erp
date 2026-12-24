@@ -19,6 +19,8 @@ import { NumericInput } from "@/components/ui/numeric-input";
 import { ImageLightbox, type LightboxImage } from "@/components/ui/image-lightbox";
 import { ExplanationImagesEditor } from "@/components/orders/explanation-images-editor";
 import { DeliveryReceiptsSection } from "@/components/orders/delivery-receipts-section";
+import { TestriteOrderPdfSection } from "@/components/orders/testrite-order-pdf-section";
+import { testritePoForLookup } from "@/lib/testrite-order-pdfs";
 import { serializeExplanationImages } from "@/lib/explanation-images";
 import { CUSTOM_ITEM_CATEGORIES } from "@/lib/portal-order-rules";
 import { toNumericText } from "@/lib/numeric-input";
@@ -2155,6 +2157,12 @@ function OrderFormDialog({
                   label="訂單說明圖（用於列印，建議放訂製品尺寸／圖樣示意，可多張；通路下單上傳的製作圖也在這裡）"
                   labelClassName={ledgerLabelZh}
                 />
+                {isHolaChannel(selectedChannelName) ? (
+                  <TestriteOrderPdfSection
+                    orderSaved={Boolean(initialOrder?.id)}
+                    po={testritePoForLookup(initialOrder?.external_po_number)}
+                  />
+                ) : null}
                 <DeliveryReceiptsSection
                   orderId={initialOrder?.id ?? null}
                   onCountChange={onDeliveryReceiptCountChange}

@@ -1,4 +1,4 @@
-// 測試用：模擬 Supabase PostgREST（每日檢查、每月對帳用到的那幾種查詢）和 Telegram Bot API。
+// 測試用：模擬 Supabase PostgREST（每日檢查、每月對帳、簽收單上傳、訂單 PDF 用到的那幾種查詢）、Storage 下載／上傳／刪除和 Telegram Bot API。
 // 資料都在記憶體裡，測試可以直接看 tables 和 telegram.messages。
 import http from "node:http";
 import { randomUUID } from "node:crypto";
@@ -43,7 +43,12 @@ function pick(row, select) {
   return Object.fromEntries(select.split(",").map((c) => [c, row[c] ?? null]));
 }
 
-export async function startMockErp({ tables = {}, key = "test-service-key", token = "123:TEST", failTables = [] } = {}) {
+/**
+ * storage：{ "bucket/路徑": Buffer }，GET /storage/v1/object/<bucket>/<路徑> 會回傳這些檔案；
+ * POST 同一個網址會放檔（存回 storage），DELETE /storage/v1/object/<bucket>（{ prefixes }）會刪檔。
+ * failStorage：['upload'、'delete'] 模擬 Storage 失敗。
+ */
+export async function startMockErp({ tables = {}, storage = {}, key = "test-service-key", token = "123:TEST", failTables = [], failStorage = [] } = {}) {
   const db = {
     channels: [],
     customers: [],
@@ -54,14 +59,18 @@ export async function startMockErp({ tables = {}, key = "test-service-key", toke
     testrite_alerts: [],
     channel_statements: [],
     channel_statement_lines: [],
+    order_delivery_receipts: [],
+    testrite_order_pdfs: [],
     ...structuredClone(tables),
   };
   const telegram = { messages: [], fail: false };
   const requests = [];
 
   const server = http.createServer(async (req, res) => {
-    let body = "";
-    for await (const chunk of req) body += chunk;
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const raw = Buffer.concat(chunks);
+    const body = raw.toString("utf8");
     const url = new URL(req.url, "http://localhost");
     const send = (status, data) => {
       res.writeHead(status, { "Content-Type": "application/json" });
@@ -76,6 +85,39 @@ export async function startMockErp({ tables = {}, key = "test-service-key", toke
       const msg = JSON.parse(body);
       telegram.messages.push({ chat_id: String(msg.chat_id), text: msg.text });
       return send(200, { ok: true, result: { message_id: telegram.messages.length } });
+    }
+
+    // Storage：放檔、刪檔
+    const object = url.pathname.match(/^\/storage\/v1\/object\/([^/]+)\/(.+)$/);
+    if (object && req.method === "POST") {
+      if (req.headers.apikey !== key) return send(401, { message: "Invalid API key" });
+      const objectKey = `${decodeURIComponent(object[1])}/${object[2].split("/").map(decodeURIComponent).join("/")}`;
+      requests.push({ method: "POST", table: `storage:${object[1]}`, query: object[2], auth: req.headers.authorization || null, contentType: req.headers["content-type"], upsert: req.headers["x-upsert"] || null });
+      if (failStorage.includes("upload")) return send(500, { statusCode: "500", error: "internal", message: "模擬的上傳錯誤" });
+      if (storage[objectKey] && req.headers["x-upsert"] !== "true") return send(409, { statusCode: "409", error: "Duplicate", message: "The resource already exists" });
+      storage[objectKey] = raw;
+      return send(200, { Key: objectKey });
+    }
+    const bucketOnly = url.pathname.match(/^\/storage\/v1\/object\/([^/]+)$/);
+    if (bucketOnly && req.method === "DELETE") {
+      if (req.headers.apikey !== key) return send(401, { message: "Invalid API key" });
+      const bucket = decodeURIComponent(bucketOnly[1]);
+      const prefixes = JSON.parse(body || "{}").prefixes || [];
+      requests.push({ method: "DELETE", table: `storage:${bucket}`, query: prefixes.join(","), auth: req.headers.authorization || null });
+      if (failStorage.includes("delete")) return send(500, { statusCode: "500", error: "internal", message: "模擬的刪除錯誤" });
+      const removed = prefixes.filter((p) => storage[`${bucket}/${p}`]);
+      for (const p of removed) delete storage[`${bucket}/${p}`];
+      return send(200, removed.map((name) => ({ name, bucket_id: bucket })));
+    }
+
+    // Storage 下載
+    if (object && req.method === "GET") {
+      if (req.headers.apikey !== key) return send(401, { message: "Invalid API key" });
+      const file = storage[`${decodeURIComponent(object[1])}/${object[2].split("/").map(decodeURIComponent).join("/")}`];
+      requests.push({ method: "GET", table: `storage:${object[1]}`, query: object[2], auth: req.headers.authorization || null });
+      if (!file) return send(404, { statusCode: "404", error: "not_found", message: "Object not found" });
+      res.writeHead(200, { "Content-Type": "application/octet-stream" });
+      return res.end(file);
     }
 
     // PostgREST
@@ -127,6 +169,10 @@ export async function startMockErp({ tables = {}, key = "test-service-key", toke
           const dup = row.external_ref && db.channel_statements.some((x) => x.channel_id === row.channel_id && x.external_ref === row.external_ref);
           if (dup) return send(409, { message: "duplicate key value violates unique constraint \"channel_statements_external_ref_uniq\"" });
         }
+        if (table === "testrite_order_pdfs" && db.testrite_order_pdfs.some((x) => x.po_number === row.po_number)) {
+          // 和資料庫一樣：一張 PO 只有一筆
+          return send(409, { message: "duplicate key value violates unique constraint \"testrite_order_pdfs_po_number_key\"" });
+        }
         if (table === "channel_statement_lines" && !db.channel_statements.some((x) => x.id === row.statement_id)) {
           return send(409, { message: "insert or update on table violates foreign key constraint" });
         }
@@ -152,6 +198,7 @@ export async function startMockErp({ tables = {}, key = "test-service-key", toke
     token,
     db,
     telegram,
+    storage,
     requests,
     close: () => new Promise((resolve) => server.close(resolve)),
   };

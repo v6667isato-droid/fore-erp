@@ -13,6 +13,9 @@
     "daily-check": "node daily-check.mjs",
     "reports": "node reports.mjs",
     "monthly": "node monthly.mjs",
+    "upload-receipts": "node upload-receipts.mjs",
+    "order-pdf-probe": "node order-pdf-probe.mjs",
+    "order-pdf-upload": "node order-pdf-upload.mjs",
     "test": "node --test test/*.test.mjs"
   },
   "dependencies": {

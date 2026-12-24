@@ -4219,6 +4219,63 @@ export type Database = {
           },
         ]
       }
+      testrite_order_pdfs: {
+        Row: {
+          checked_at: string
+          created_at: string
+          fetched_at: string
+          file_size: number
+          first_fetched_at: string
+          id: string
+          kind: string
+          page_count: number | null
+          po_number: string
+          sha256: string
+          storage_path: string
+          testrite_order_date: string | null
+          testrite_printed_at: string | null
+          testrite_view_status: string | null
+          updated_at: string
+          version_count: number
+        }
+        Insert: {
+          checked_at?: string
+          created_at?: string
+          fetched_at?: string
+          file_size: number
+          first_fetched_at?: string
+          id?: string
+          kind: string
+          page_count?: number | null
+          po_number: string
+          sha256: string
+          storage_path: string
+          testrite_order_date?: string | null
+          testrite_printed_at?: string | null
+          testrite_view_status?: string | null
+          updated_at?: string
+          version_count?: number
+        }
+        Update: {
+          checked_at?: string
+          created_at?: string
+          fetched_at?: string
+          file_size?: number
+          first_fetched_at?: string
+          id?: string
+          kind?: string
+          page_count?: number | null
+          po_number?: string
+          sha256?: string
+          storage_path?: string
+          testrite_order_date?: string | null
+          testrite_printed_at?: string | null
+          testrite_view_status?: string | null
+          updated_at?: string
+          version_count?: number
+        }
+        Relationships: []
+      }
       user_feedback: {
         Row: {
           category: string
