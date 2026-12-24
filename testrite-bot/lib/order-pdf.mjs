@@ -169,6 +169,67 @@ export function readPoRowFlags(po) {
   };
 }
 
+/**
+ * （在頁面裡執行）選「未開啟訂單（含修改之訂單）」，其他欄位不動。找不到這個選項就丟錯（不查）。
+ * Patrick 2026/12/24 決定：未開啟的單也直接抓（之後只用 ERP），所以這個清單現在可以查。
+ */
+export function selectUnopenedMode() {
+  const modes = [...document.querySelectorAll('input[type="radio"][name="isNewForm"]')];
+  const unopened = document.getElementById("isNewFormY") || modes.find((r) => r.value === "Y") || null;
+  if (!unopened) throw new Error("找不到「未開啟訂單」選項，沒有查詢");
+  unopened.checked = true;
+  return ["isNewForm"];
+}
+
+/**
+ * （在頁面裡執行）結果頁表頭有「訂單編號」的表格裡，每一列的店別、PO、下單日期、預計交貨日、列印時間、瀏覽狀態、
+ * 驗收狀態（只讀這幾欄），和表格外看得到的分頁文字（第幾頁、共幾筆、下一頁）。
+ */
+export function readListRows() {
+  const clean = (s) => (s || "").replace(/\s+/g, " ").trim();
+  const bodyText = clean(document.body ? document.body.innerText || document.body.textContent : "");
+  const paging = (bodyText.match(/第\s*\d+\s*[/／]\s*\d+\s*頁|共\s*\d+\s*[筆頁]|下一頁|下頁|最後一頁/g) || []).slice(0, 5);
+  let table = null;
+  let heads = [];
+  for (const t of document.querySelectorAll("table")) {
+    const header = [...t.rows].find((r) => r.querySelector("th") && /訂單編號/.test(r.textContent));
+    if (header) {
+      table = t;
+      heads = [...header.cells].map((c) => clean(c.textContent));
+      break;
+    }
+  }
+  if (!table) return { hasTable: false, rows: [], empty: /查無資料/.test(bodyText), paging, columns: [] };
+  const col = (re) => heads.findIndex((h) => re.test(h));
+  const idx = {
+    store: col(/店別/),
+    po: col(/訂單編號/),
+    orderDate: col(/下單日期/),
+    expectedDate: col(/預計交貨日/),
+    printedAt: col(/列印時間/),
+    viewed: col(/瀏覽狀態/),
+    status: col(/驗收狀態/),
+  };
+  const rows = [];
+  for (const tr of table.rows) {
+    if (tr.querySelector("th")) continue;
+    const cell = (i, max = 30) => (i >= 0 && tr.cells[i] ? clean(tr.cells[i].textContent).slice(0, max) : "");
+    const po = cell(idx.po);
+    if (!/^\d{10}$/.test(po)) continue;
+    rows.push({
+      po,
+      store: cell(idx.store, 40),
+      orderDate: cell(idx.orderDate),
+      expectedDate: cell(idx.expectedDate),
+      printedAt: cell(idx.printedAt),
+      viewed: cell(idx.viewed),
+      status: cell(idx.status, 20),
+      hasLink: Boolean(tr.cells[idx.po] && tr.cells[idx.po].querySelector("a")),
+    });
+  }
+  return { hasTable: true, rows, empty: rows.length === 0 && /查無資料/.test(bodyText), paging, columns: heads.slice(0, 15) };
+}
+
 // ---- Node 端 ----
 
 /** 填查詢表單：廠送PO單用上傳簽收單那一套，訂貨單用上面的通用寫法 */
@@ -197,6 +258,25 @@ export async function queryOrderPage(page, config, action, { po, startDate, endD
   await frame.waitForLoadState("load", { timeout: 30_000 }).catch(() => {});
   const row = await frame.evaluate(readPoRowFlags, po);
   return { frame, row };
+}
+
+/**
+ * 打開頁面、選「未開啟訂單（含修改之訂單）」按「查詢」（只按查詢），回傳 { frame, list }。
+ * list 是 readListRows 的結果。
+ */
+export async function queryUnopenedList(page, config, action) {
+  const { name, frame: frameRe } = QUERY_PAGES[action];
+  await openLegacyFrame(page, config, action);
+  let frame = page.frames().find((f) => frameRe.test(f.url()));
+  if (!frame) throw new Error(`找不到「${name}」的框架`);
+  await frame.evaluate(selectUnopenedMode);
+  await clickButton(frame, "查詢");
+  await waitForStable(page);
+  frame = page.frames().find((f) => frameRe.test(f.url()));
+  if (!frame) throw new Error(`查詢後找不到「${name}」的框架`);
+  await frame.waitForLoadState("load", { timeout: 30_000 }).catch(() => {});
+  const list = await frame.evaluate(readListRows);
+  return { frame, list };
 }
 
 /** 那一列某一欄的值（沒有這欄回傳 null） */

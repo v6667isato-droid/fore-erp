@@ -250,7 +250,8 @@ function deliveryPoResults(form, allRows = DELIVERY_POS, { maxRangeDays = null }
   // 真實網站一次查 12 個月會回空的表格（沒有「查無資料」，也沒有訊息）
   const day = (t) => Date.UTC(...String(t).split("/").map((x, i) => Number(x) - (i === 1 ? 1 : 0)));
   const tooLong = maxRangeDays !== null && form.isNewForm === "N" && form.startDate && (day(form.endDate) - day(form.startDate)) / 86_400_000 > maxRangeDays;
-  const rows = tooLong ? [] : allRows.filter((r) => form.isNewForm !== "N" || (r.po >= form.startPoNo && r.po <= form.endPoNo && inDates(r)));
+  // 未開啟訂單（含修改之訂單）：只列瀏覽狀態 N 的
+  const rows = tooLong ? [] : allRows.filter((r) => (form.isNewForm === "N" ? r.po >= form.startPoNo && r.po <= form.endPoNo && inDates(r) : r.viewed === "N"));
   const slot = (i) => `<form id="frmUpload${i}" name="frmUpload${i}" method="get" enctype="multipart/form-data" style="position:absolute;opacity:0">
 <input type="file" id="inputfile${i}" name="inputfile" onchange="addRequestQueue(${i});"><input type="hidden" id="maxSize${i}" name="maxSize" value="1024">
 <input type="hidden" id="attach_sourceName_${i}" name="attach_sourceName_${i}"><input type="hidden" id="attach_targetName_${i}" name="attach_targetName_${i}">
