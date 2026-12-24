@@ -4799,9 +4799,65 @@ export type Database = {
       is_leave_admin: { Args: never; Returns: boolean }
       is_own_employee: { Args: { p_employee_id: string }; Returns: boolean }
       leave_balance_kind: { Args: { p_leave_type: string }; Returns: string }
+      employees_admin: {
+        Args: never
+        Returns: {
+          annual_leave_remaining: number | null
+          comp_leave_remaining: number | null
+          created_at: string | null
+          daily_wage: number | null
+          deleted_at: string | null
+          email: string | null
+          emergency_contact: string | null
+          employment_status: boolean | null
+          english_name: string | null
+          health_employee_burden: number | null
+          health_employee_burden_number: number | null
+          health_employer_burden: number | null
+          hire_date: string | null
+          id: string
+          labor_employee_burden: number | null
+          labor_employer_burden: number | null
+          labor_insurance_bracket: number | null
+          labor_pension_employer: number | null
+          line_bind_code: string | null
+          line_user_id: string | null
+          monthly_wage: number | null
+          name: string
+          overtime_rate: number | null
+          payroll_notification_email: string | null
+          personal_leave_days: number
+          phone: string | null
+          primary_role: string | null
+          profile_id: string | null
+          remittance_account: string | null
+          remittance_bank: string | null
+          secondary_role: string | null
+          share_count: number
+          sick_leave_days: number
+          timeclock_uid: number | null
+          unpaid_leave_months: string[]
+        }[]
+        SetofOptions: {
+          from: "*"
+          to: "employees"
+          isOneToOne: false
+          isSetofReturn: true
+        }
+      }
       mark_leave_ledger_payslip: {
         Args: { p_employee_id: string; p_ids: string[]; p_period: string }
         Returns: Json
+      }
+      my_employee_payroll: {
+        Args: never
+        Returns: {
+          employee_id: string
+          health_employee_burden: number | null
+          health_employee_burden_number: number | null
+          labor_employee_burden: number | null
+          monthly_wage: number | null
+        }[]
       }
       order_audit_trail: {
         Args: { p_order_id: string }

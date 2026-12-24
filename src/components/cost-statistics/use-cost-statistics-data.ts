@@ -255,7 +255,7 @@ export function useCostStatisticsData(args: {
           .gte("period_key", `${year}-01`)
           .lte("period_key", `${year}-12`),
         supabase
-          .from("employees")
+          .rpc("employees_admin")
           .select("id,name,labor_employer_burden,health_employer_burden,labor_pension_employer"),
       ]);
 

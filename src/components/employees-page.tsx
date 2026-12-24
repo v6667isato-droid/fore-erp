@@ -130,7 +130,7 @@ function isEmployeesMissingColumnError(message: string): boolean {
 }
 
 const EMP_SELECT_STAFF =
-  "id, name, english_name, email, primary_role, secondary_role, phone, emergency_contact, hire_date, employment_status";
+  "id, name, english_name, email, primary_role, secondary_role, hire_date, employment_status";
 
 function mapEmployee(r: Record<string, unknown>): EmployeeRow {
   const rawStatus = (r as Record<string, unknown>).employment_status;
@@ -1898,11 +1898,19 @@ export function EmployeesPage() {
     if (!currentRole) return;
     setLoading(true);
     let select = currentRole === "admin" ? EMP_SELECT_ADMIN : EMP_SELECT_STAFF;
-    let { data, error } = await supabase
-      .from("employees")
-      .select(select)
-      .is("deleted_at", null)
-      .order("hire_date", { ascending: false });
+    // 薪資、匯款、聯絡方式等敏感欄位只能透過 employees_admin()（限 admin）讀取
+    let { data, error } =
+      currentRole === "admin"
+        ? await supabase
+            .rpc("employees_admin")
+            .select(select)
+            .is("deleted_at", null)
+            .order("hire_date", { ascending: false })
+        : await supabase
+            .from("employees")
+            .select(select)
+            .is("deleted_at", null)
+            .order("hire_date", { ascending: false });
 
     if (
       error &&
@@ -1911,7 +1919,7 @@ export function EmployeesPage() {
     ) {
       select = EMP_SELECT_ADMIN_NO_UNPAID_LEAVE;
       const second = await supabase
-        .from("employees")
+        .rpc("employees_admin")
         .select(select)
         .is("deleted_at", null)
         .order("hire_date", { ascending: false });
@@ -1926,7 +1934,7 @@ export function EmployeesPage() {
     ) {
       select = EMP_SELECT_ADMIN_NO_SHARE;
       const third = await supabase
-        .from("employees")
+        .rpc("employees_admin")
         .select(select)
         .is("deleted_at", null)
         .order("hire_date", { ascending: false });
@@ -1941,7 +1949,7 @@ export function EmployeesPage() {
     ) {
       select = EMP_SELECT_ADMIN_NO_REMITTANCE;
       const fourth = await supabase
-        .from("employees")
+        .rpc("employees_admin")
         .select(select)
         .is("deleted_at", null)
         .order("hire_date", { ascending: false });
