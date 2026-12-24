@@ -55,6 +55,8 @@
 | `lib/delivery-po.mjs` | 「廠送PO單」共用：查一張 PO（訂單進階查詢＋下單日期）、讀每列的驗收狀態和上傳欄位 |
 | `lib/order-pdf.mjs` | 特力訂單 PDF：兩頁的查詢、讀結果頁那一列的瀏覽狀態和列印時間、讀中間網頁的結構（不讀文字）、唯讀保護的檢查 |
 | `order-pdf-probe.mjs` | 特力訂單 PDF 第 2 步：點開指定的已開過的單（和點連結一樣，讓新視窗自己跑完），PDF 存在主機、比對列印時間和瀏覽狀態（`npm run order-pdf-probe`） |
+| `order-pdf-upload.mjs` | 特力訂單 PDF 第 3 步：把主機上抓下來的 PDF 放進 ERP（`testrite_order_pdfs`＋不公開的 bucket），每張 PO 只留最新版；不連特力、不印 PDF 內容，預設演練（`npm run order-pdf-upload`） |
+| `lib/order-pdf-store.mjs` | 特力訂單 PDF 放進 ERP：檢查檔案、用 SHA-256 比對 ERP 現有的版本、放檔／換版／刪舊檔 |
 | `upload-receipts.mjs` | 簽收單第 4 步：ERP 簽收單上傳到特力（`npm run upload-receipts`，預設演練） |
 | `lib/receipts.mjs` | 簽收單：ERP 找要上傳的、判斷要不要傳、結果寫回 `order_delivery_receipts` |
 | `lib/receipt-image.mjs` | 簽收單圖片整理成 1000K 以內的 jpg（用 Chromium 壓縮，不另外裝套件） |
@@ -119,6 +121,7 @@ cd ~/fore-erp && git pull && cd testrite-bot && npm ci
 | `npm run recon -- --pages DeliveryPoReport.action --detail --query-po 1053334965 --query-date 2026/10/08` | 同上，但查詢預設只查最近兩個月下的單；較早的單加上 `--query-date` 指定下單日期（起訖都填這一天） |
 | `npm run recon -- --pages PoReport.action,DeliveryPoReport.action --detail --query PoReport.action:1105707574:2026/10/24 --query DeliveryPoReport.action:1053334890:2026/08/30` | 特力訂單 PDF 第 1 步：「訂貨單」和「廠送PO單」各查**一張已經開過的 PO**（下單日期前後 15 天），各按一次「查詢」，列出那一列的下單日期、列印時間、瀏覽狀態，和「訂單編號」連結背後的程式。**連結不點**（打開 PDF 可能把單標成已開啟），還沒開過的單會提醒（Patrick 2026/12/21 同意） |
 | `npm run order-pdf-probe -- --open PoReport.action:1105707574:2026/10/24 --open DeliveryPoReport.action:1053334890:2026/08/30` | 特力訂單 PDF 第 2 步：**點開**這幾張單的 PDF（最多 3 張，每張一次）。先查一次記下列印時間和瀏覽狀態，瀏覽狀態不是 Y 就不點；呼叫結果頁自己的 `openOnlineReport`（和點「訂單編號」連結一樣，開新視窗），讓新視窗自己跑完，列出每個請求和中間網頁的結構（不印文字和欄位值），PDF 存在 `output/order-pdfs/`（權限 600）；不管有沒有拿到 PDF 都再查一次比對。不寫 ERP、不推 Telegram（Patrick 2026/12/21 同意點開這兩張） |
+| `npm run order-pdf-upload -- --file PoReport.action:1105707574:output/order-pdfs/1105707574-20261223-230741.pdf --file DeliveryPoReport.action:1053334890:output/order-pdfs/1053334890-20261223-230926.pdf` | 特力訂單 PDF 第 3 步：把第 2 步抓下來的兩張 PDF 放進 ERP。**預設演練**：讀檔、查 ERP 有沒有這張 PO 的訂單、和 ERP 現有的版本比，印出會做什麼（頁數、大小、SHA-256 前 12 碼，不印內容）；加 `--save` 才真的寫。不連特力 |
 | `npm run upload-receipts` | 簽收單上傳**演練**：讀 ERP 要上傳的簽收單、下載並整理成 jpg、在特力查那張 PO 的那一列、判斷要不要傳。不選檔、不按「上傳附件」，不寫 ERP、不推 Telegram |
 | `npm run upload-receipts -- --po 1053334890` | 只演練這張 PO（不管 ERP 記錄的狀態） |
 | `TESTRITE_UPLOAD_ENABLED=1 npm run upload-receipts -- --upload --po 1053334890 --replace` | **真的上傳**這一張（`--replace`：特力上已有簽收單也重傳取代）。結果寫回 ERP、推 Telegram |
@@ -343,7 +346,13 @@ Patrick 2026/12 決定：店內訂貨單和廠送PO兩種都存、每張只留�
    - **已經開過的單再點開，列印時間、瀏覽狀態、驗收狀態都不會變**，所以 fore-bot 可以重複抓已開過的單。
      還沒開過的單點開會不會變成 Y 沒有測（也不會測：程式不點還沒開過的單）。
    - 新視窗拿到 PDF 就換頁了，`Redirect.jsp` 後面叫結果頁重新整理的兩行沒有執行。
-3. **ERP 存檔**：不公開的檔案空間＋一張表（只新增），訂單視窗加「特力訂單 PDF」區塊。用 PO 號存，ERP 之後才建的訂單填上 PO 就看得到。
+3. **ERP 存檔**（2026/12/24 做好，等 Patrick 在畫面上確認兩張測試 PDF）：
+   - migration `20261224100000_testrite_order_pdfs.sql`（只新增，2026/12/24 已套用）：表 `testrite_order_pdfs`
+     （一張 PO 一筆，只留最新版；記種類、檔案路徑、頁數、大小、SHA-256、抓取和最後確認時間、第幾版）和
+     不公開的 bucket `testrite-order-pdfs`（只收 PDF、20 MB）。員工登入後只能讀；放檔、換版、刪檔只有 fore-bot（service role）。
+   - 檔案路徑 `<PO>/<SHA-256 前 16 碼>.pdf`：換版就換路徑。內容一樣只更新「最後確認」；內容不同先放新檔、改記錄、再刪舊檔。
+   - 不綁 ERP 訂單 id：訂單視窗用已存檔的「通路訂貨單號」去查，Hola 的訂單才顯示「特力訂單 PDF」區塊（打開、下載，連結 1 小時）。
+   - `order-pdf-upload.mjs`（`npm run order-pdf-upload`）：把主機上的 PDF 放進 ERP，不連特力。預設演練，加 `--save` 才寫。
 4. **fore-bot 抓 PDF**：只抓已經開過的單；記下每張單的瀏覽狀態，從開過變回未開啟（特力改過單）就等人開過再抓最新版。先演練。
 5. **補存舊訂單**：先列清單和數量，同意後分批跑。之後接在每日檢查後面每天更新。
 
