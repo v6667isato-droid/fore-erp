@@ -346,7 +346,7 @@ Patrick 2026/12 決定：店內訂貨單和廠送PO兩種都存、每張只留�
    - **已經開過的單再點開，列印時間、瀏覽狀態、驗收狀態都不會變**，所以 fore-bot 可以重複抓已開過的單。
      還沒開過的單點開會不會變成 Y 沒有測（也不會測：程式不點還沒開過的單）。
    - 新視窗拿到 PDF 就換頁了，`Redirect.jsp` 後面叫結果頁重新整理的兩行沒有執行。
-3. **ERP 存檔**（2026/12/24 做好，等 Patrick 在畫面上確認兩張測試 PDF）：
+3. **ERP 存檔**（2026/12/24 完成：PR #52 上線，兩張測試 PDF 由 `order-pdf-upload --save` 放進 ERP，Patrick 在訂單畫面確認沒問題）：
    - migration `20261224100000_testrite_order_pdfs.sql`（只新增，2026/12/24 已套用）：表 `testrite_order_pdfs`
      （一張 PO 一筆，只留最新版；記種類、檔案路徑、頁數、大小、SHA-256、抓取和最後確認時間、第幾版）和
      不公開的 bucket `testrite-order-pdfs`（只收 PDF、20 MB）。員工登入後只能讀；放檔、換版、刪檔只有 fore-bot（service role）。
