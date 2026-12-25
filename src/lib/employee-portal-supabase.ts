@@ -29,7 +29,6 @@ export type FetchEmployeePortalResult =
 interface EmployeeRow {
   id: string;
   name: string;
-  monthly_wage: number | null;
   annual_leave_remaining?: number | null;
   comp_leave_remaining?: number | null;
   hire_date?: string | null;
@@ -359,7 +358,6 @@ function pickEmployeeRow(emp: Record<string, unknown>): EmployeeRow {
   return {
     id: String(emp.id ?? ""),
     name: String(emp.name ?? ""),
-    monthly_wage: (emp.monthly_wage as number | null) ?? null,
     annual_leave_remaining:
       alrRaw != null && alrRaw !== "" && Number.isFinite(Number(alrRaw)) ? Number(alrRaw) : null,
     comp_leave_remaining:
@@ -388,22 +386,22 @@ async function fetchEmployeeRowFlexible(
   };
 
   let { data, error } = await run(
-    "id,name,monthly_wage,annual_leave_remaining,comp_leave_remaining,hire_date,unpaid_leave_months",
+    "id,name,annual_leave_remaining,comp_leave_remaining,hire_date,unpaid_leave_months",
   );
   if (error && isMissingColumnError(error.message)) {
     const r = await run(
-      "id,name,monthly_wage,annual_leave_remaining,comp_leave_remaining,hire_date",
+      "id,name,annual_leave_remaining,comp_leave_remaining,hire_date",
     );
     data = r.data;
     error = r.error;
   }
   if (error && isMissingColumnError(error.message)) {
-    const r = await run("id,name,monthly_wage,annual_leave_remaining");
+    const r = await run("id,name,annual_leave_remaining");
     data = r.data;
     error = r.error;
   }
   if (error && isMissingColumnError(error.message)) {
-    const r = await run("id,name,monthly_wage,special_leave_days");
+    const r = await run("id,name,special_leave_days");
     data = r.data;
     error = r.error;
   }
@@ -810,35 +808,30 @@ type EmployeeInsuranceSnapshot = {
   healthPersons: number | null;
 };
 
-async function fetchEmployeeInsuranceSnapshot(employeeId: string): Promise<EmployeeInsuranceSnapshot | null> {
-  const tries = [
-    "labor_employee_burden, health_employee_burden, health_employee_burden_number",
-    "labor_employee_burden, health_employee_burden, health_insured_persons",
-    "labor_employee_burden, health_employee_burden",
-    "labor_insurance, health_insurance, health_insured_persons",
-  ];
-  for (const cols of tries) {
-    const { data, error } = await supabase.from("employees").select(cols).eq("id", employeeId).maybeSingle();
-    if (error) {
-      if (isMissingColumnError(error.message)) continue;
-      return null;
-    }
-    if (!data) return null;
-    const r = data as unknown as Record<string, unknown>;
-    const labor = num(r.labor_employee_burden ?? r.labor_insurance, 0);
-    /** 與 salary-settlement-center mapRowToSettlementEmployee：健保自付「每人」× 加保人數（人數未填或 ≤0 時乘數為 1） */
-    const healthPerPerson = num(r.health_employee_burden ?? r.health_insurance, 0);
-    const hp = r.health_employee_burden_number ?? r.health_insured_persons;
-    const healthPersons =
-      hp != null && hp !== "" && Number.isFinite(Number(hp))
-        ? Math.max(0, Math.trunc(Number(hp)))
-        : null;
-    const healthMult =
-      healthPersons != null && healthPersons > 0 ? healthPersons : 1;
-    const health = Math.round(healthPerPerson * healthMult);
-    return { labor, health, healthPersons };
+/** 本人的月薪與勞健保自付；這些欄位不開放直接讀 employees，只能透過 my_employee_payroll() */
+async function fetchMyEmployeePayroll() {
+  const { data, error } = await supabase.rpc("my_employee_payroll").maybeSingle();
+  if (error) {
+    console.warn("[employee-portal] my_employee_payroll:", error.message);
+    return null;
   }
-  return null;
+  return data;
+}
+
+async function fetchEmployeeInsuranceSnapshot(employeeId: string): Promise<EmployeeInsuranceSnapshot | null> {
+  const r = await fetchMyEmployeePayroll();
+  if (!r || r.employee_id !== employeeId) return null;
+  /** 與 salary-settlement-center mapRowToSettlementEmployee：健保自付「每人」× 加保人數（人數未填或 ≤0 時乘數為 1） */
+  const healthPersons =
+    r.health_employee_burden_number != null
+      ? Math.max(0, Math.trunc(Number(r.health_employee_burden_number)))
+      : null;
+  const healthMult = healthPersons != null && healthPersons > 0 ? healthPersons : 1;
+  return {
+    labor: num(r.labor_employee_burden, 0),
+    health: Math.round(num(r.health_employee_burden, 0) * healthMult),
+    healthPersons,
+  };
 }
 
 /**
@@ -1120,14 +1113,15 @@ export async function fetchEmployeePortalFromSupabase(
       };
     }
 
-    const baseSalary = num(emp.monthly_wage, 0);
-    const [tasks, workProgress, assigneeWorkOrders, leaveRows, payslips] = await Promise.all([
+    const [myPayroll, tasks, workProgress, assigneeWorkOrders, leaveRows, payslips] = await Promise.all([
+      fetchMyEmployeePayroll(),
       fetchTasksForEmployee(emp.id),
       fetchWorkProgressFromProductionTasks(emp.id),
       fetchAssigneeWorkOrders(emp.id),
       fetchLeaveRows(emp.id),
       fetchPayslipRows(emp.id),
     ]);
+    const baseSalary = num(myPayroll?.employee_id === emp.id ? myPayroll.monthly_wage : null, 0);
 
     const monthlyLeaveDays = sumApprovedLeaveDaysInMonth(leaveRows);
 

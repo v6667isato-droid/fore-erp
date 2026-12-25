@@ -256,14 +256,14 @@ export function PerformanceBonusPage() {
     const selectNoUnpaidLeave =
       "id, name, hire_date, monthly_wage, employment_status, share_count, deleted_at";
     let res = await supabase
-      .from("employees")
+      .rpc("employees_admin")
       .select(selectFull)
       .is("deleted_at", null)
       .order("name");
 
     if (res.error && /column .* does not exist|could not find/i.test(res.error.message)) {
       const second = await supabase
-        .from("employees")
+        .rpc("employees_admin")
         .select(selectNoUnpaidLeave)
         .is("deleted_at", null)
         .order("name");
@@ -272,7 +272,7 @@ export function PerformanceBonusPage() {
 
     if (res.error && /column .* does not exist|could not find/i.test(res.error.message)) {
       const fallback = await supabase
-        .from("employees")
+        .rpc("employees_admin")
         .select("id, name, hire_date, monthly_wage, employment_status")
         .order("name");
       res = fallback as typeof res;

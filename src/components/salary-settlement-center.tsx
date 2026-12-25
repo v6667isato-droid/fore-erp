@@ -742,7 +742,7 @@ export function SalarySettlementCenter() {
 
       for (const sel of EMP_SELECT_ATTEMPTS) {
         const r = await supabase
-          .from("employees")
+          .rpc("employees_admin")
           .select(sel)
           .eq("employment_status", true);
         if (!r.error) {
