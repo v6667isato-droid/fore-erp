@@ -182,24 +182,22 @@ export function selectUnopenedMode() {
 }
 
 /**
- * （在頁面裡執行）結果頁表頭有「訂單編號」的表格裡，每一列的店別、PO、下單日期、預計交貨日、列印時間、瀏覽狀態、
- * 驗收狀態（只讀這幾欄），和表格外看得到的分頁文字（第幾頁、共幾筆、下一頁）。
+ * （在頁面裡執行）結果表格（表頭有「訂單編號」那一格的表格）裡，每一列的店別、PO、下單日期、預計交貨日、列印時間、
+ * 瀏覽狀態、驗收狀態（只讀這幾欄），和特力頁面上寫的「總數」、「1 / 1 頁」。
+ * 真實網站的結果表格包在一個大的版面表格裡（裡面還有 script），所以從表頭那一格往上找最近的表格，不能找第一個含「訂單編號」的表格。
  */
 export function readListRows() {
   const clean = (s) => (s || "").replace(/\s+/g, " ").trim();
   const bodyText = clean(document.body ? document.body.innerText || document.body.textContent : "");
-  const paging = (bodyText.match(/第\s*\d+\s*[/／]\s*\d+\s*頁|共\s*\d+\s*[筆頁]|下一頁|下頁|最後一頁/g) || []).slice(0, 5);
-  let table = null;
-  let heads = [];
-  for (const t of document.querySelectorAll("table")) {
-    const header = [...t.rows].find((r) => r.querySelector("th") && /訂單編號/.test(r.textContent));
-    if (header) {
-      table = t;
-      heads = [...header.cells].map((c) => clean(c.textContent));
-      break;
-    }
-  }
-  if (!table) return { hasTable: false, rows: [], empty: /查無資料/.test(bodyText), paging, columns: [] };
+  const totalMatch = /總數\s*[:：]?\s*(\d+)/.exec(bodyText);
+  const pageMatch = /(\d+)\s*[/／]\s*(\d+)\s*頁/.exec(bodyText);
+  const total = totalMatch ? Number(totalMatch[1]) : null;
+  const pageInfo = pageMatch ? { current: Number(pageMatch[1]), pages: Number(pageMatch[2]) } : null;
+  const headCell = [...document.querySelectorAll("th")].find((th) => !th.querySelector("table") && /訂單編號/.test(clean(th.textContent)) && clean(th.textContent).length <= 20);
+  const header = headCell ? headCell.closest("tr") : null;
+  const table = header ? header.closest("table") : null;
+  if (!table) return { hasTable: false, rows: [], empty: total === 0 || /查無資料/.test(bodyText), total, pageInfo, columns: [] };
+  const heads = [...header.cells].map((c) => clean(c.textContent).slice(0, 20));
   const col = (re) => heads.findIndex((h) => re.test(h));
   const idx = {
     store: col(/店別/),
@@ -212,7 +210,7 @@ export function readListRows() {
   };
   const rows = [];
   for (const tr of table.rows) {
-    if (tr.querySelector("th")) continue;
+    if (tr === header || tr.querySelector("th")) continue;
     const cell = (i, max = 30) => (i >= 0 && tr.cells[i] ? clean(tr.cells[i].textContent).slice(0, max) : "");
     const po = cell(idx.po);
     if (!/^\d{10}$/.test(po)) continue;
@@ -227,7 +225,7 @@ export function readListRows() {
       hasLink: Boolean(tr.cells[idx.po] && tr.cells[idx.po].querySelector("a")),
     });
   }
-  return { hasTable: true, rows, empty: rows.length === 0 && /查無資料/.test(bodyText), paging, columns: heads.slice(0, 15) };
+  return { hasTable: true, rows, empty: rows.length === 0 && (total === 0 || /查無資料/.test(bodyText)), total, pageInfo, columns: heads.slice(0, 15) };
 }
 
 // ---- Node 端 ----

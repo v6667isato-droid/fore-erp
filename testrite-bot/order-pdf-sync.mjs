@@ -205,6 +205,15 @@ export async function runOrderPdfSync({ config, erp, fetch = false, max = 3, pag
   return report;
 }
 
+/** 讀到的張數和特力頁面寫的對不上、或有好幾頁 */
+export function listWarnings(list) {
+  if (!list) return [];
+  const warnings = [];
+  if (list.total !== null && list.total !== list.rows.length) warnings.push(`表格讀到 ${list.rows.length} 張，但特力頁面寫總數 ${list.total}（可能有分頁或頁面改版了）`);
+  if (list.pageInfo && list.pageInfo.pages > 1) warnings.push(`清單有 ${list.pageInfo.pages} 頁，這次只讀了第 ${list.pageInfo.current} 頁`);
+  return warnings;
+}
+
 function storedText(r) {
   const size = `${r.pages ? `${r.pages} 頁，` : ""}${kb(r.size)}，SHA-256 ${r.sha256.slice(0, 12)}…`;
   if (r.action === "insert") return `已放進 ERP（第 1 版；${size}）`;
@@ -226,8 +235,10 @@ export function formatSyncReport(report, { now = new Date(), user } = {}) {
       continue;
     }
     const { list } = p;
-    if (!list.hasTable) out.push(list.empty ? "查無資料（沒有未開啟的單）" : "⚠️ 結果頁找不到有「訂單編號」的表格（頁面可能改版了）");
-    else out.push(`共 ${list.rows.length} 張${list.paging.length ? `（頁面上的分頁文字：${list.paging.join("、")}）` : ""}`);
+    const site = [list.total !== null ? `總數 ${list.total}` : "", list.pageInfo ? `${list.pageInfo.current} / ${list.pageInfo.pages} 頁` : ""].filter(Boolean).join("，");
+    if (!list.hasTable) out.push(list.empty ? `沒有未開啟的單${site ? `（特力頁面：${site}）` : ""}` : "⚠️ 結果頁找不到有「訂單編號」的表格（頁面可能改版了）");
+    else out.push(`共 ${list.rows.length} 張${site ? `（特力頁面：${site}）` : "（⚠️ 頁面上找不到「總數」）"}`);
+    for (const warning of listWarnings(list)) out.push(`⚠️ ${warning}`);
     if (list.hasTable && list.columns.length) out.push(`表格欄位：${list.columns.filter(Boolean).join("、")}`);
     out.push("");
   }
@@ -279,7 +290,7 @@ async function main() {
   const report = await runOrderPdfSync({ config, erp, fetch: values.fetch, max });
   console.log(formatSyncReport(report, { user: config.user }));
   if (report.violations.length) process.exitCode = 2;
-  else if (report.pages.some((p) => p.error) || report.items.some((i) => i.result?.kind === "failed")) process.exitCode = 1;
+  else if (report.pages.some((p) => p.error || listWarnings(p.list).length) || report.items.some((i) => i.result?.kind === "failed")) process.exitCode = 1;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

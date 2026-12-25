@@ -6,7 +6,7 @@ import { startMockSite } from "./mock-site.mjs";
 import { startMockErp } from "./mock-erp.mjs";
 import { createErpClient } from "../lib/erp.mjs";
 import { parseMax, planSync, printedAtToIso, slashDateToIso } from "../lib/order-pdf-sync.mjs";
-import { formatSyncReport, runOrderPdfSync } from "../order-pdf-sync.mjs";
+import { formatSyncReport, listWarnings, runOrderPdfSync } from "../order-pdf-sync.mjs";
 
 const USER = "TLW000000";
 const SECRET = "JBSWY3DPEHPK3PXPJBSWY3DP";
@@ -45,6 +45,15 @@ test("planSync：舊的先處理、分新單和改過的單、同一張 PO 只�
   assert.deepEqual(items.map((i) => i.kind), ["廠送PO單", "訂貨單", "訂貨單"]);
   assert.deepEqual(items[1].erpOrders, ["ORD-1"]);
   assert.deepEqual(items[0].erpOrders, []);
+});
+
+test("listWarnings：張數和特力頁面的總數對不上、有好幾頁", () => {
+  const rows = [{ po: "1105712675" }];
+  assert.deepEqual(listWarnings({ rows, total: 1, pageInfo: { current: 1, pages: 1 } }), []);
+  assert.deepEqual(listWarnings({ rows, total: null, pageInfo: null }), []);
+  assert.deepEqual(listWarnings({ rows: [], total: 3, pageInfo: { current: 1, pages: 1 } }), ["表格讀到 0 張，但特力頁面寫總數 3（可能有分頁或頁面改版了）"]);
+  assert.deepEqual(listWarnings({ rows, total: 1, pageInfo: { current: 1, pages: 2 } }), ["清單有 2 頁，這次只讀了第 1 頁"]);
+  assert.deepEqual(listWarnings(null), []);
 });
 
 async function withSites({ erpTables = {}, storage = {} } = {}, fn) {
@@ -87,7 +96,9 @@ test("演練：只查兩頁的未開啟清單，不點開、不寫 ERP", { skip,
       ["1105712675", "訂貨單", "new", "N"],
     ]);
     assert.match(out, /演練：只查詢，不點開、不寫 ERP/);
-    assert.match(out, /== 訂貨單：未開啟訂單（含修改之訂單）==\n共 1 張/);
+    // 結果表格包在大的版面表格裡（真實網站就是這樣，裡面還有標題、script、總數）：要讀到裡面那個表格，欄位名稱不能混進表格外的文字
+    assert.match(out, /== 訂貨單：未開啟訂單（含修改之訂單）==\n共 1 張（特力頁面：總數 1，1 \/ 1 頁）\n表格欄位：廠商編號、訂貨店別、訂單編號、下單日期、預計交貨日、列印時間、瀏覽狀態\n/);
+    assert.doesNotMatch(out, /表格欄位：[^\n]*(訂貨單查詢|廠送PO單查詢|總數)|⚠️ 表格讀到/);
     assert.match(out, /1053334909（廠送PO單，新單）1B08 HOLA 高雄左營店，下單 2026\/11\/20/);
     assert.match(out, /ERP 訂單：⚠️ 還沒有通路訂貨單號是這張 PO 的訂單/);
     assert.match(out, /ERP 訂單：ORD-20261210-0001/);
@@ -99,6 +110,21 @@ test("演練：只查兩頁的未開啟清單，不點開、不寫 ERP", { skip,
     assert.equal(site.deliveryPos.find((r) => r.po === "1053334909").viewed, "N");
     assert.ok(mockErp.requests.every((r) => r.method === "GET"));
     assert.equal(mockErp.db.testrite_order_pdfs.length, 0);
+  });
+});
+
+test("演練：兩頁都沒有未開啟的單（真實網站的空白結果：只有表頭和「總數： 0」）", { skip, timeout: 180_000 }, async () => {
+  await withSites({ erpTables: { orders: ERP_ORDERS } }, async ({ site, mockErp, erp, config }) => {
+    for (const r of [...site.storePos, ...site.deliveryPos]) r.viewed = "Y";
+    const report = await runOrderPdfSync({ config, erp, log: () => {} });
+    const out = formatSyncReport(report, { user: USER });
+    assert.deepEqual(report.items, []);
+    assert.deepEqual(site.openedReports, []);
+    assert.match(out, /== 訂貨單：未開啟訂單（含修改之訂單）==\n共 0 張（特力頁面：總數 0，1 \/ 1 頁）\n/);
+    assert.match(out, /== 廠送PO單：未開啟訂單（含修改之訂單）==\n共 0 張（特力頁面：總數 0，1 \/ 1 頁）\n/);
+    assert.match(out, /演練完成：未開啟 0 張，真的抓會點開 0 張/);
+    assert.ok(report.pages.every((p) => listWarnings(p.list).length === 0));
+    assert.equal(mockErp.requests.length, 0, "清單是空的就不用查 ERP");
   });
 });
 

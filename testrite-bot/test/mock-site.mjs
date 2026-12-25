@@ -206,12 +206,14 @@ function poReportResults(form, allRows) {
   const tr = (r) => `<tr><td><input type="checkbox" name="poNo" value="${r.po}"></td><td>0000148547</td><td>${r.store}</td>
 <td><a href="javascript:openOnlineReport('${r.po}')">${r.po}</a></td><td>${r.orderDate}</td><td>${r.expectedDate}</td><td>${r.printedAt}</td><td>${r.viewed}</td></tr>`;
   return `<!doctype html><html><head><title>特力集團零售整合供應鏈平台</title></head><body><h3>訂貨單</h3>
+<table class="layout" width="100%"><tr><td><div class="title">訂貨單查詢</div>
 <form id="mainForm" name="mainForm" method="post" action="PoReport.action">
 <table class="grid" border="1"><tr><th><input type="checkbox"></th><th>廠商編號</th><th>訂貨店別</th><th>訂單編號</th><th>下單日期</th><th>預計交貨日</th><th>列印時間</th><th>瀏覽狀態</th></tr>
-${rows.length ? rows.map(tr).join("\n") : `<tr><td colspan="8">查無資料</td></tr>`}
+${rows.map(tr).join("\n")}
 </table>
+<div>總數：<span>${rows.length}</span> &nbsp; 1 / 1 頁</div>
 <input type="submit" name="method:print" value="列印"><input type="submit" name="method:back" value="回上頁">
-</form>
+</form></td></tr></table>
 ${onlineReportScript("PoReport", form)}
 </body></html>`;
 }
@@ -275,13 +277,15 @@ function deliveryPoResults(form, allRows = DELIVERY_POS, { maxRangeDays = null }
     .join("\n");
   return `<!doctype html><html><head><title>特力集團零售整合供應鏈平台</title><script src="/TLW/js/mock-libs.js"></script></head><body><h3>廠送PO單</h3>
 ${Array.from({ length: 20 }, (_, k) => slot(k + 1)).join("\n")}
+<table class="layout" width="100%"><tr><td><div class="title">廠送PO單查詢</div>
 <form id="mainForm" name="mainForm" method="post" action="DeliveryPoReport.action">
 <table class="grid" border="1"><tr><th><input type="checkbox" onclick="for(i=0;i<this.form.elements.length;i++){if(this.form.elements[i].name=='poNo'){this.form.elements[i].checked=this.checked;}}"></th>
 <th>廠商編號</th><th>訂貨店別</th><th>訂單編號</th><th>下單日期</th><th>預計交貨日</th><th>列印時間</th><th>瀏覽狀態</th><th>上傳送貨(簽收)附件及說明</th><th>驗收狀態</th><th>狀態更新時間</th><th>*預計送貨日</th><th></th></tr>
 ${rows.length ? rows.map(tr).join("\n") : tooLong ? "" : `<tr><td colspan="13">查無資料</td></tr>`}
 </table>
+<div>總數：<span>${rows.length}</span> &nbsp; 1 / 1 頁</div>
 <input type="submit" name="method:print" value="列印"><input type="submit" name="method:back" value="回上頁">
-</form>
+</form></td></tr></table>
 <script>
 var workList = new Array(20);
 var runningSEQ = null;
