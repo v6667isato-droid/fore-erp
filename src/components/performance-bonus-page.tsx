@@ -561,10 +561,7 @@ export function PerformanceBonusPage() {
       },
     };
     savePerformanceBonusExport(snapshot);
-    const opened = openPerformanceBonusPrintPage();
-    if (!opened) {
-      toast.message("已在本分頁開啟列印頁，請按「列印／另存 PDF」");
-    }
+    openPerformanceBonusPrintPage();
   }
 
   const yearOptions = useMemo(() => {

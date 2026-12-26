@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useParams } from "next/navigation";
 import { getSupabaseSession, supabase } from "@/lib/supabase";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import {
   Table,
   TableBody,
@@ -273,21 +273,15 @@ export default function ChannelStatementsPage() {
         >
           明細
         </Button>
-        <Button
-          type="button"
-          variant="outline"
-          className="h-8 px-2.5 text-xs"
+        <a
+          href={`/print/channel-statement/${row.id}`}
+          target="_blank"
+          rel="noopener noreferrer"
+          className={buttonVariants({ variant: "outline", className: "h-8 px-2.5 text-xs" })}
           aria-label={`列印 ${formatMonthLabel(row.statement_month)} 對帳單`}
-          onClick={() =>
-            window.open(
-              `/print/channel-statement/${row.id}`,
-              "_blank",
-              "noopener,noreferrer"
-            )
-          }
         >
           <Printer className="h-3.5 w-3.5" />
-        </Button>
+        </a>
         {row.status === "草稿" && (
           <Button
             type="button"
@@ -330,13 +324,15 @@ export default function ChannelStatementsPage() {
             通路對帳{channelName ? `（${channelName}）` : ""}
           </h1>
           <div className="flex flex-wrap gap-2">
-            <Button
-              variant="outline"
-              onClick={() => window.open(`/channels/${channelId}/orders`, "_blank", "noopener,noreferrer")}
+            <a
+              href={`/channels/${channelId}/orders`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className={buttonVariants({ variant: "outline" })}
             >
               <FileText className="h-4 w-4 mr-1" />
               通路訂單
-            </Button>
+            </a>
             {channelLoaded && !isHola && (
               <Button onClick={() => setCreateOpen(true)}>
                 <Plus className="h-4 w-4 mr-1" />

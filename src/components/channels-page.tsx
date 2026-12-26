@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { supabase } from "@/lib/supabase";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import {
   Table,
   TableBody,
@@ -47,11 +47,6 @@ export function ChannelsPage({ embedded = false }: { embedded?: boolean } = {}) 
   const [deleteConfirmRow, setDeleteConfirmRow] = useState<ChannelRow | null>(null);
   const [addOpen, setAddOpen] = useState(false);
   const [discountChannel, setDiscountChannel] = useState<ChannelRow | null>(null);
-
-  function openChannelOrders(channelId: string) {
-    if (!channelId) return;
-    window.open(`/channels/${channelId}/orders`, "_blank", "noopener,noreferrer");
-  }
 
   async function fetchChannels() {
     setLoading(true);
@@ -136,26 +131,25 @@ export function ChannelsPage({ embedded = false }: { embedded?: boolean } = {}) 
                     <TableCell>{row.portal_code ?? "—"}</TableCell>
                     <TableCell className="text-right">
                       <div className="flex flex-nowrap justify-end gap-1">
-                        <Button
-                          type="button"
-                          variant="outline"
-                          className="h-8 px-3 text-xs"
-                          onClick={() => openChannelOrders(row.id)}
+                        {/* 用真正的連結開新分頁：window.open 被瀏覽器或擴充功能擋掉時，按了會完全沒反應 */}
+                        <a
+                          href={`/channels/${row.id}/orders`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className={buttonVariants({ variant: "outline", className: "h-8 px-3 text-xs" })}
                         >
                           <ClipboardList className="h-3.5 w-3.5 mr-1" />
                           通路訂單
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          className="h-8 px-3 text-xs"
-                          onClick={() =>
-                            window.open(`/channels/${row.id}/statements`, "_blank", "noopener,noreferrer")
-                          }
+                        </a>
+                        <a
+                          href={`/channels/${row.id}/statements`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className={buttonVariants({ variant: "outline", className: "h-8 px-3 text-xs" })}
                         >
                           <Receipt className="h-3.5 w-3.5 mr-1" />
                           對帳
-                        </Button>
+                        </a>
                         <Button
                           type="button"
                           variant="outline"

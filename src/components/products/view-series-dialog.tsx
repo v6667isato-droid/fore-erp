@@ -11,7 +11,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { toast } from "sonner";
 import type { SeriesRow, VariantRow } from "@/types/products";
 import { cn } from "@/lib/utils";
@@ -95,16 +95,16 @@ export function ViewSeriesDialog({ open, onOpenChange, row, variants }: ViewSeri
               </p>
             </div>
             <div className="flex shrink-0 items-center gap-1">
-              <Button
-                type="button"
-                variant="outline"
-                className="h-8 gap-1.5 px-3 text-xs"
-                onClick={() => window.open(`/print/series/${row.id}`, "_blank", "noopener,noreferrer")}
+              <a
+                href={`/print/series/${row.id}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className={buttonVariants({ variant: "outline", className: "h-8 gap-1.5 px-3 text-xs" })}
                 aria-label="產品介紹表 PDF"
               >
                 <FileDown className="h-4 w-4" />
                 產品介紹表
-              </Button>
+              </a>
               <Dialog.Close asChild>
                 <button
                   type="button"

@@ -5,7 +5,7 @@ import * as Dialog from "@radix-ui/react-dialog";
 import { toast } from "sonner";
 import { Copy, ExternalLink, RefreshCw, X } from "lucide-react";
 import { supabase } from "@/lib/supabase";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { formatAmount, formatYmd, rankMatchCandidates, receiptDateOf, storeOf } from "@/lib/testrite-recon";
 import type { HolaOrder } from "./testrite-data";
@@ -222,15 +222,15 @@ export function TestriteMatchDialog({
               。存好後回來按「重新載入訂單」，再從上面選這張訂單。
             </p>
             <div className="flex flex-wrap gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                className="h-8 px-2.5 text-xs"
-                onClick={() => window.open("/?page=orders", "_blank", "noopener,noreferrer")}
+              <a
+                href="/?page=orders"
+                target="_blank"
+                rel="noopener noreferrer"
+                className={buttonVariants({ variant: "outline", className: "h-8 px-2.5 text-xs" })}
               >
                 <ExternalLink className="h-3.5 w-3.5" />
                 開啟訂單管理
-              </Button>
+              </a>
               <Button type="button" variant="outline" className="h-8 px-2.5 text-xs" onClick={copyPo}>
                 <Copy className="h-3.5 w-3.5" />
                 複製 PO 號

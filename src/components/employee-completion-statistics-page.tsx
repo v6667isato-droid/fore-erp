@@ -180,10 +180,6 @@ function csvRow(cells: Array<string | number>): string {
   return cells.map(csvCell).join(",");
 }
 
-function openOrderInManagement(orderId: string) {
-  window.open(`/?page=orders&openOrder=${encodeURIComponent(orderId)}`, "_blank", "noopener");
-}
-
 export function EmployeeCompletionStatisticsPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -908,15 +904,16 @@ export function EmployeeCompletionStatisticsPage() {
                     {drilldown?.rows.map((row) => (
                       <tr key={row.orderId} className="border-b border-border/50">
                         <td className="py-2 pr-3">
-                          <button
-                            type="button"
-                            onClick={() => openOrderInManagement(row.orderId)}
+                          <a
+                            href={`/?page=orders&openOrder=${encodeURIComponent(row.orderId)}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
                             className="inline-flex items-center gap-1 font-mono text-xs text-foreground underline-offset-2 hover:underline"
                             title="在新分頁開啟訂單"
                           >
                             {row.orderNumber}
                             <ExternalLink className="h-3 w-3 text-muted-foreground" />
-                          </button>
+                          </a>
                         </td>
                         <td className="py-2 pr-3 whitespace-nowrap text-muted-foreground">
                           {row.orderDate}

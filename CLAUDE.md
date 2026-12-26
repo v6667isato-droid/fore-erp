@@ -30,3 +30,12 @@
   - 表單 state 存字串的欄位：`value` 直接傳字串，`onValueChange={(v) => setX(toNumericText(v))}`（`toNumericText` 在 `@/lib/numeric-input`，清空 → `""`）。
 - 統一編號、銀行帳號、發票號碼這類「代碼」可能有開頭 0，**不是數字**，維持 `type="text"` ＋ `inputMode="numeric"`，不要改用 `NumericInput`。
 - 樣式已內建（`h-9`、圓角、focus ring、read-only 底色），只需用 `className` 補寬度等差異。
+
+## 開新分頁（必守）
+
+員工反應「通路訂單」「對帳」按了沒反應：按鈕用 `window.open` 開新分頁，被瀏覽器或擴充功能擋掉時沒有任何提示。所有開新分頁的地方一律照以下規則：
+
+- **不要使用 `window.open`**。
+- **網址在畫面上就已知時，用真正的連結**：`<a href={...} target="_blank" rel="noopener noreferrer">`。要長得像按鈕就套 `className={buttonVariants({ variant: "outline", className: "..." })}`（`buttonVariants` 在 `@/components/ui/button`），不要用 `<Button onClick>` 開頁。
+- **網址要等按下後才算得出來時**（簽名網址、依勾選項目組網址、先存資料再開），用 `openInNewTab(url)`（`@/lib/open-in-new-tab`）。
+- 連結放在可點擊的列或卡片裡時，加 `onClick={(e) => e.stopPropagation()}`，不要加 `preventDefault()`，否則連結會失效。
