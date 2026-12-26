@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useParams } from "next/navigation";
 import { supabase } from "@/lib/supabase";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { OrderOverviewDialog } from "@/components/order-overview-dialog";
 import { ClipboardList, ArrowDown, ArrowUp, ArrowUpDown, Search, Download } from "lucide-react";
 import { cn, formatDateYyMmDd } from "@/lib/utils";
@@ -417,16 +417,14 @@ export default function ChannelOrdersPage() {
               {title}
             </div>
             <div className="flex flex-wrap gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                className="h-8 px-3 text-sm shrink-0"
-                onClick={() =>
-                  window.open(`/channels/${channelId}/statements`, "_blank", "noopener,noreferrer")
-                }
+              <a
+                href={`/channels/${channelId}/statements`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className={buttonVariants({ variant: "outline", className: "h-8 px-3 text-sm shrink-0" })}
               >
                 對帳單
-              </Button>
+              </a>
               <Button type="button" variant="outline" className="h-8 px-3 text-sm shrink-0" onClick={fetchData}>
                 重新整理
               </Button>
