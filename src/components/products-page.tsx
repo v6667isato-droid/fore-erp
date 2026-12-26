@@ -5,7 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 import { cn } from "@/lib/utils";
 import { CustomCasesPanel } from "@/components/products/custom-cases-panel";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import {
   Table,
   TableBody,
@@ -569,17 +569,16 @@ function ProductSeriesPanel({
         <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => setEditSeries(series)} aria-label={`編輯系列 ${series.name}`}>
           <Pencil className="h-4 w-4" />
         </Button>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          className="h-8 w-8"
-          onClick={() => window.open(`/print/series/${series.id}`, "_blank", "noopener,noreferrer")}
+        <a
+          href={`/print/series/${series.id}`}
+          target="_blank"
+          rel="noopener noreferrer"
+          className={buttonVariants({ variant: "ghost", size: "icon", className: "h-8 w-8" })}
           aria-label={`產品介紹表 PDF ${series.name}`}
           title="產品介紹表 / PDF"
         >
           <FileText className="h-4 w-4" />
-        </Button>
+        </a>
         <Button
           type="button"
           variant="ghost"

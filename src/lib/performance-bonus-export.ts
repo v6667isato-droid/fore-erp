@@ -1,3 +1,4 @@
+import { openInNewTab } from "@/lib/open-in-new-tab";
 import type { BonusWeights } from "@/lib/performance-bonus-compute";
 
 export const PERFORMANCE_BONUS_EXPORT_KEY = "fore-erp:performance-bonus-export";
@@ -57,7 +58,7 @@ export type PerformanceBonusExportSnapshot = {
   };
 };
 
-/** localStorage 可跨分頁讀取（sessionStorage 無法供 window.open 新分頁使用） */
+/** localStorage 可跨分頁讀取（sessionStorage 無法供 新分頁使用） */
 export function savePerformanceBonusExport(snapshot: PerformanceBonusExportSnapshot): void {
   if (typeof window === "undefined") return;
   localStorage.setItem(PERFORMANCE_BONUS_EXPORT_KEY, JSON.stringify(snapshot));
@@ -76,11 +77,6 @@ export function loadPerformanceBonusExport(): PerformanceBonusExportSnapshot | n
   }
 }
 
-export function openPerformanceBonusPrintPage(): boolean {
-  if (typeof window === "undefined") return false;
-  const url = `/print/performance-bonus?t=${Date.now()}`;
-  const win = window.open(url, "_blank", "noopener,noreferrer");
-  if (win) return true;
-  window.location.assign(url);
-  return false;
+export function openPerformanceBonusPrintPage(): void {
+  openInNewTab(`/print/performance-bonus?t=${Date.now()}`);
 }

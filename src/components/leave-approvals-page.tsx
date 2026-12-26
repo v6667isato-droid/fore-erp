@@ -1,5 +1,6 @@
 "use client";
 
+import { openInNewTab } from "@/lib/open-in-new-tab";
 import {
   useCallback,
   useEffect,
@@ -554,7 +555,7 @@ export function LeaveApprovalsPage() {
       toast.error(res.message);
       return;
     }
-    window.open(res.url, "_blank", "noopener");
+    openInNewTab(res.url);
   }
 
   useEffect(() => {

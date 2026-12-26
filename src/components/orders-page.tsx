@@ -1,5 +1,6 @@
 "use client";
 
+import { openInNewTab } from "@/lib/open-in-new-tab";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
@@ -10,7 +11,7 @@ import {
   syncWorkOrdersToOrderStatus,
 } from "@/lib/work-order-stages";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import {
   Table,
   TableBody,
@@ -799,9 +800,7 @@ export function OrdersPage({
       toast.info("請先勾選要列印地址條的訂單");
       return;
     }
-    const path = `/print/address-label/${ids.map(encodeURIComponent).join(",")}`;
-    const url = `${typeof window !== "undefined" ? window.location.origin : ""}${path}`;
-    window.open(url, "_blank", "noopener,noreferrer");
+    openInNewTab(`/print/address-label/${ids.map(encodeURIComponent).join(",")}`);
   }
 
   async function openCustomerOverview(order: OrderRow) {
@@ -1184,11 +1183,6 @@ export function OrdersPage({
     );
   }
 
-  function openOrderPrintPath(path: string) {
-    const url = `${typeof window !== "undefined" ? window.location.origin : ""}${path}`;
-    window.open(url, "_blank", "noopener,noreferrer");
-  }
-
   /** 列印／地址條／發票／退貨／紀錄／編輯／刪除；touch＝手機卡片用較大的按鈕 */
   function renderOrderActions(
     order: OrderRow,
@@ -1199,29 +1193,27 @@ export function OrdersPage({
     const invoiceCount = invoiceCounts[order.id] ?? 0;
     return (
       <>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          className={cn(btn, "text-muted-foreground hover:text-foreground")}
+        <a
+          href={`/print/${order.status === "報價中" ? "quotation" : "order"}/${encodeURIComponent(order.id)}`}
+          target="_blank"
+          rel="noopener noreferrer"
+          className={cn(
+            buttonVariants({ variant: "ghost", size: "icon" }),
+            btn,
+            "text-muted-foreground hover:text-foreground"
+          )}
           title={order.status === "報價中" ? "報價列印" : "訂單列印"}
           aria-label={order.status === "報價中" ? "報價列印" : "訂單列印"}
-          onClick={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            const id = encodeURIComponent(order.id);
-            openOrderPrintPath(
-              order.status === "報價中" ? `/print/quotation/${id}` : `/print/order/${id}`
-            );
-          }}
+          onClick={(e) => e.stopPropagation()}
         >
           <Printer className={icon} />
-        </Button>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
+        </a>
+        <a
+          href={`/print/address-label/${encodeURIComponent(order.id)}`}
+          target="_blank"
+          rel="noopener noreferrer"
           className={cn(
+            buttonVariants({ variant: "ghost", size: "icon" }),
             btn,
             order.address_label_printed_at
               ? "text-emerald-600 hover:text-emerald-700 dark:text-emerald-400"
@@ -1233,14 +1225,10 @@ export function OrdersPage({
               : "地址條"
           }
           aria-label="地址條"
-          onClick={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            openOrderPrintPath(`/print/address-label/${encodeURIComponent(order.id)}`);
-          }}
+          onClick={(e) => e.stopPropagation()}
         >
           <span className={cn("leading-none", touch ? "text-xs" : "text-[10px]")}>標</span>
-        </Button>
+        </a>
         {canIssueInvoice && (
           <Button
             type="button"

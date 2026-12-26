@@ -1,5 +1,6 @@
 "use client";
 
+import { openInNewTab } from "@/lib/open-in-new-tab";
 import { useEffect, useMemo, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { Button } from "@/components/ui/button";
@@ -138,7 +139,7 @@ export function PriceListExportDialog({
   function handleOpenPrint() {
     const scope = resolveScope();
     if (!scope) return;
-    window.open(buildPrintUrl(scope), "_blank", "noopener,noreferrer");
+    openInNewTab(buildPrintUrl(scope));
     setOpen(false);
   }
 

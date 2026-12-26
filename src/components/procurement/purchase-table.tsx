@@ -1,5 +1,6 @@
 "use client";
 
+import { openInNewTab } from "@/lib/open-in-new-tab";
 import { Fragment, useState, useMemo } from "react";
 import { Button } from "@/components/ui/button";
 import {
@@ -85,7 +86,7 @@ const MOBILE_SORT_OPTIONS: readonly { key: GroupSortKey; label: string }[] = [
 
 function openInvoiceFiles(group: PurchaseOrderGroup) {
   for (const f of group.invoice_files) {
-    window.open(f.url, "_blank", "noopener,noreferrer");
+    openInNewTab(f.url);
   }
 }
 

@@ -1,5 +1,6 @@
 "use client";
 
+import { openInNewTab } from "@/lib/open-in-new-tab";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Camera, FileText, Loader2, Paperclip, ZoomIn } from "lucide-react";
 import { toast } from "sonner";
@@ -136,7 +137,7 @@ export function DeliveryReceiptsSection({
       setLightboxIndex(idx);
       return;
     }
-    if (r.url) window.open(r.url, "_blank", "noopener,noreferrer");
+    if (r.url) openInNewTab(r.url);
     else toast.error("暫時打不開這份簽收單，請重新整理後再試");
   }
 
