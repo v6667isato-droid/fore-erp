@@ -36,14 +36,14 @@ import {
   type WorkOrderFormFields,
 } from "@/lib/order-items-save";
 import * as Dialog from "@radix-ui/react-dialog";
+import { orderPdfKind, useOrderPdfExport } from "@/components/orders/use-order-pdf-export";
 import { AddCustomerDialog } from "@/components/crm/add-customer-dialog";
-import Link from "next/link";
 import {
   Plus,
   Image as ImageIcon,
   Loader2,
   UserPlus,
-  Printer,
+  FileDown,
   Pencil,
   ArrowUp,
   ArrowDown,
@@ -470,6 +470,7 @@ function OrderFormDialog({
     "text-[11px] font-medium uppercase tracking-[0.06em] text-muted-foreground";
   const ledgerLabelZh = "text-xs text-muted-foreground";
   const [saving, setSaving] = useState(false);
+  const { exportingId, exportOrderPdf } = useOrderPdfExport();
   const todayLocal = new Date(Date.now() - new Date().getTimezoneOffset() * 60000)
     .toISOString()
     .slice(0, 10);
@@ -1699,13 +1700,6 @@ function OrderFormDialog({
     }
   }
 
-  const orderPrintHref = useMemo(() => {
-    if (!initialOrder?.id) return null;
-    return initialOrder.status === "報價中"
-      ? `/print/quotation/${initialOrder.id}`
-      : `/print/order/${initialOrder.id}`;
-  }, [initialOrder]);
-
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
@@ -1735,22 +1729,22 @@ function OrderFormDialog({
                 <span className="sr-only">更多</span>
               </summary>
               <div className="absolute right-0 top-full z-30 mt-1 min-w-[10rem] rounded-lg border border-border bg-card py-1 text-sm shadow-lg">
-                {orderPrintHref ? (
-                  <Link
-                    href={orderPrintHref}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="flex items-center gap-2 px-3 py-2 text-foreground hover:bg-muted/60"
-                    onClick={() => {
-                      const el = document.activeElement as HTMLElement | null;
-                      el?.blur?.();
-                    }}
+                {initialOrder?.id ? (
+                  <button
+                    type="button"
+                    disabled={exportingId !== null}
+                    className="flex w-full items-center gap-2 px-3 py-2 text-left text-foreground hover:bg-muted/60 disabled:opacity-50"
+                    onClick={() => void exportOrderPdf(initialOrder.id, orderPdfKind(initialOrder.status))}
                   >
-                    <Printer className="h-4 w-4 shrink-0" />
-                    列印訂單
-                  </Link>
+                    {exportingId ? (
+                      <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
+                    ) : (
+                      <FileDown className="h-4 w-4 shrink-0" />
+                    )}
+                    {initialOrder.status === "報價中" ? "下載報價單 PDF" : "下載訂單 PDF"}
+                  </button>
                 ) : (
-                  <p className="px-3 py-2 text-xs text-muted-foreground">儲存後可列印</p>
+                  <p className="px-3 py-2 text-xs text-muted-foreground">儲存後可下載 PDF</p>
                 )}
               </div>
             </details>

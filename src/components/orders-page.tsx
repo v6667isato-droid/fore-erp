@@ -29,10 +29,11 @@ import { ViewCustomerDialog } from "@/components/crm/view-customer-dialog";
 import { CustomerIntakeDialog } from "@/components/crm/customer-intake-dialog";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import type { CustomerRow } from "@/types/crm";
-import { Search, Plus, Printer, Pencil, Trash2, ArrowUp, ArrowDown, ArrowUpDown, ChevronRight, ChevronDown, Receipt, FileText, FileCheck, Hammer, PackageCheck, Archive, Undo2, History, Sparkles } from "lucide-react";
+import { Search, Plus, Printer, Pencil, Trash2, ArrowUp, ArrowDown, ArrowUpDown, ChevronRight, ChevronDown, Receipt, FileText, FileCheck, FileDown, Hammer, Loader2, PackageCheck, Archive, Undo2, History, Sparkles } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { OrderFormDialog } from "@/components/orders/order-form-dialog";
+import { orderPdfKind, useOrderPdfExport } from "@/components/orders/use-order-pdf-export";
 import {
   SalesInvoiceDialog,
   type SalesInvoiceOrderContext,
@@ -167,6 +168,7 @@ export function OrdersPage({
   /** 若提供，會在載入後自動開啟該筆訂單的編輯窗格 */
   initialOpenOrderId?: string;
 } = {}) {
+  const { exportingId, exportOrderPdf } = useOrderPdfExport();
   const [orders, setOrders] = useState<OrderRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
@@ -1183,7 +1185,7 @@ export function OrdersPage({
     );
   }
 
-  /** 列印／地址條／發票／退貨／紀錄／編輯／刪除；touch＝手機卡片用較大的按鈕 */
+  /** 下載 PDF／地址條／發票／退貨／紀錄／編輯／刪除；touch＝手機卡片用較大的按鈕 */
   function renderOrderActions(
     order: OrderRow,
     { readOnly, deleteLocked, touch = false }: { readOnly: boolean; deleteLocked: boolean; touch?: boolean }
@@ -1193,21 +1195,25 @@ export function OrdersPage({
     const invoiceCount = invoiceCounts[order.id] ?? 0;
     return (
       <>
-        <a
-          href={`/print/${order.status === "報價中" ? "quotation" : "order"}/${encodeURIComponent(order.id)}`}
-          target="_blank"
-          rel="noopener noreferrer"
-          className={cn(
-            buttonVariants({ variant: "ghost", size: "icon" }),
-            btn,
-            "text-muted-foreground hover:text-foreground"
-          )}
-          title={order.status === "報價中" ? "報價列印" : "訂單列印"}
-          aria-label={order.status === "報價中" ? "報價列印" : "訂單列印"}
-          onClick={(e) => e.stopPropagation()}
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          className={cn(btn, "text-muted-foreground hover:text-foreground")}
+          title={order.status === "報價中" ? "下載報價單 PDF" : "下載訂單 PDF"}
+          aria-label={order.status === "報價中" ? "下載報價單 PDF" : "下載訂單 PDF"}
+          disabled={exportingId !== null}
+          onClick={(e) => {
+            e.stopPropagation();
+            void exportOrderPdf(order.id, orderPdfKind(order.status));
+          }}
         >
-          <Printer className={icon} />
-        </a>
+          {exportingId === order.id ? (
+            <Loader2 className={cn(icon, "animate-spin")} />
+          ) : (
+            <FileDown className={icon} />
+          )}
+        </Button>
         <a
           href={`/print/address-label/${encodeURIComponent(order.id)}`}
           target="_blank"
